@@ -20,7 +20,7 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .experiments import COL, Runner, initial_angle, load_protocol
-from .hw import IGOR_ROOT, resolve_config_path
+from .hw import CHAT_SAC_ROOT, IGOR_ROOT, resolve_config_path
 from .rig import MODES, ProcessRig
 from .settings import RUNS_DIR, Calibration, load_settings, save_settings
 from .dataset import ANALYSIS_DIR, analysis_dir, data_folder, latest_run
@@ -99,6 +99,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.last_hb = 0.0
         self.proc: QtCore.QProcess | None = None
         self._build()
+        self.log(f"CHAT_SAC code: {CHAT_SAC_ROOT}")
+        stamp = IGOR_ROOT / "DEPLOYED.json"
+        if stamp.is_file():
+            try:
+                d = json.loads(stamp.read_text(encoding="utf-8"))
+                self.log(f"Deployed {d.get('deployed')}: igor_ident {d.get('igor_ident_commit') or '?'}, "
+                         f"CHAT_SAC {d.get('chat_sac_commit') or '?'}")
+            except (OSError, ValueError):
+                pass
         for warning in settings_warnings:
             self.log(f"WARNING: {warning}")
         self.timer = QtCore.QTimer(self)
