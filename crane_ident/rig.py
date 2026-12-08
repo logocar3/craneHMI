@@ -37,7 +37,10 @@ from __future__ import annotations
 
 import gc
 import math
+import faulthandler
 import multiprocessing as mp
+import os
+from pathlib import Path
 import queue
 import sys
 import time
@@ -47,7 +50,7 @@ from typing import Any
 import numpy as np
 
 from . import safety
-from .hw import IdentSimBackend, load_config, make_backend, swing_angle
+from .hw import IGOR_ROOT, IdentSimBackend, load_config, make_backend, swing_angle
 from .trajectories import smooth_move
 
 SEG_CODES = {"none": 0, "idle": 1, "hold": 2, "move": 3, "traj": 4, "home": 5, "ramp": 6, "volts": 7, "brake": 8}
@@ -55,6 +58,7 @@ MODES = ("disconnected", "idle", "program", "fault")
 TEL_FIELDS = ("k", "t", "s", "x", "theta", "volts", "s_ref", "v_ref", "a_ref", "v_est", "mode", "seg", "flags",
               "period_ms", "io_ms", "phi", "cable")      # cable: measured cable length [m], NaN without a hoist
 F_OVERRUN, F_IOERR, F_CLIP, F_LIMIT = 1, 2, 4, 8
+RIG_LOG = IGOR_ROOT / "data" / "logs" / "rig_process.log"     # rewritten at every rig process start
 
 
 class RigFault(RuntimeError):
@@ -124,13 +128,16 @@ class RigCore:
             backend.open()
             backend.write_voltage(0.0)
             backend.set_enabled(False)
-        except Exception:
+        except Exception as error:     # noqa: BLE001 - reported to the operator with a diagnosis
             # Keep no half-open backend: the loop would tick it and fault on every period.
             try:
                 backend.close()
             except Exception:          # noqa: BLE001 - the open error is the one to report
                 pass
-            raise
+            from .diagnose import connection_report
+            self.event("connect_failed", message=f"{type(error).__name__}: {error}",
+                       diagnosis=connection_report(self.cfg), trace=traceback.format_exc())
+            return
         self.backend = backend
         self.mode = "idle"
         self.k = 0
@@ -842,7 +849,33 @@ class SyncRig:
         self.core.disconnect()
 
 
-def _process_main(settings, calibration, cmd_q, tel_q):
+def _process_main(settings, calibration, cmd_q, tel_q, log_path=None):
+    """Rig process entry: logs to ``log_path`` (stdout, stderr and native crash dumps via faulthandler) and,
+    if the loop dies, sends a last ``process_error`` event with the traceback before exiting."""
+    if log_path:
+        try:
+            Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+            log = open(log_path, "w", buffering=1, encoding="utf-8")      # noqa: SIM115 - lives with the process
+            sys.stdout = sys.stderr = log
+            faulthandler.enable(log)
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} rig process {os.getpid()} started: backend "
+                  f"{settings.get('backend')}, hardware config {settings.get('hardware_config')}")
+        except OSError:
+            pass
+    try:
+        _process_loop(settings, calibration, cmd_q, tel_q)
+    except BaseException as error:     # noqa: BLE001 - reported, then re-raised to end the process
+        trace = traceback.format_exc()
+        print(trace, flush=True)
+        try:
+            tel_q.put(("tel", None, [{"type": "process_error", "k": 0, "message": f"{type(error).__name__}: {error}",
+                                      "trace": trace}], {"mode": "disconnected"}), timeout=1.0)
+        except Exception:              # noqa: BLE001
+            pass
+        raise
+
+
+def _process_loop(settings, calibration, cmd_q, tel_q):
     if sys.platform == "win32":
         import ctypes
         try:
@@ -925,11 +958,13 @@ def _process_main(settings, calibration, cmd_q, tel_q):
 class ProcessRig:
     """RigCore in a separate process; telemetry arrives in batches through a queue."""
 
-    def __init__(self, settings, calibration=None):
+    def __init__(self, settings, calibration=None, log_path: Path | None = RIG_LOG):
         ctx = mp.get_context("spawn")
         self.cmd_q = ctx.Queue()
         self.tel_q = ctx.Queue()           # unbounded: a slow GUI must never lose recorded samples
-        self.proc = ctx.Process(target=_process_main, args=(settings, calibration, self.cmd_q, self.tel_q),
+        self.log_path = Path(log_path) if log_path else None
+        self.proc = ctx.Process(target=_process_main, args=(settings, calibration, self.cmd_q, self.tel_q,
+                                                            str(self.log_path) if self.log_path else None),
                                 daemon=True, name="igor-rig")
         self.proc.start()
         self.status: dict[str, Any] = {"mode": "disconnected"}
@@ -953,6 +988,17 @@ class ProcessRig:
 
     def alive(self):
         return self.proc.is_alive()
+
+    @property
+    def exitcode(self):
+        return self.proc.exitcode
+
+    def log_tail(self, n: int = 20) -> list[str]:
+        """The last lines of the rig process log (empty if there is none)."""
+        try:
+            return self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+        except (AttributeError, OSError):
+            return []
 
     def close(self, timeout=3.0):
         if self.proc.is_alive():

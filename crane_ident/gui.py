@@ -560,6 +560,55 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.log("No saved rail calibration: run 'Full rail calibration'.")
 
+    def _report_connect_failed(self, ev):
+        self.log(f"CONNECTION FAILED: {ev.get('message')}")
+        for line in ev.get("diagnosis") or []:
+            self.log("    " + line)
+        self.log("Fix the cause, then Disconnect and Connect again. The hardware config is "
+                 f"{resolve_config_path(self.settings['hardware_config'])}.")
+
+    def _log_trace(self, trace: str, n: int = 12):
+        lines = [ln for ln in trace.rstrip().splitlines() if ln.strip()]
+        for line in lines[-n:]:
+            self.log("    | " + line)
+
+    def _report_process_exit(self, events):
+        events = list(events)
+        for _ in range(5):             # the last words of the process may arrive just after it ended
+            try:
+                _, late, _ = self.rig.poll()
+            except Exception:          # noqa: BLE001
+                break
+            events += late
+            if any(ev["type"] == "process_error" for ev in events):
+                break
+            time.sleep(0.1)
+        from .diagnose import exit_reason
+        self.log(f"THE RIG PROCESS EXITED ({exit_reason(self.rig.exitcode)}).")
+        errors = [ev for ev in events if ev["type"] in ("process_error", "connect_failed", "error")]
+        for ev in errors[-2:]:
+            self.log(f"Last error: {ev.get('message')}")
+            for line in ev.get("diagnosis") or []:
+                self.log("    " + line)
+            if ev.get("trace"):
+                self._log_trace(ev["trace"])
+        if not any(ev["type"] == "process_error" for ev in errors):
+            tail = [ln for ln in self.rig.log_tail(40) if ln.strip()]
+            if len(tail) > 1:
+                cause = next((ln for ln in reversed(tail) if not ln.startswith(" ")), None)
+                if cause:
+                    self.log(f"Cause: {cause}")
+                self.log("Rig process log (end):")
+                for line in tail[-12:]:
+                    self.log("    | " + line)
+            else:
+                self.log("The process left no Python error: it was killed or crashed natively before logging "
+                         "(see the exit code). Start the GUI from a console (python crane_gui.py) to see its "
+                         "output.")
+        if self.rig.log_path:
+            self.log(f"Full log: {self.rig.log_path}")
+        self.log("Press Connect to start the rig process again.")
+
     def _rig_ready(self) -> bool:
         if self.runner is None:
             self.log("Connect first")
@@ -772,21 +821,20 @@ class MainWindow(QtWidgets.QMainWindow):
             self.last_hb = now
         rows, events, status = self.rig.poll()
         if not self.rig.alive():
-            self.log("The rig process exited: press Connect to start it again")
+            self._report_process_exit(events)
             self.rig = None
             self.runner = None
             self.backend.setEnabled(True)
             return
         for ev in events:
-            if getattr(self, "_connecting", False) and ev["type"] in ("connected", "error"):
+            if ev["type"] == "connected":
                 self._connecting = False
-                if ev["type"] == "connected":
-                    self._on_connected()
-                else:
-                    self.log(f"Connection failed: {ev.get('message')}")
-                    self.log("Check that the device is powered and reachable (address in the hardware config), "
-                             "then Disconnect and Connect again.")
-                    continue
+                self._on_connected()
+            elif ev["type"] == "connect_failed":
+                self._connecting = False
+                self._report_connect_failed(ev)
+            elif ev["type"] == "error" and ev.get("trace"):
+                self._log_trace(ev["trace"])
             if ev["type"] in ("connected", "disconnected", "fault", "home_done", "breakaway", "calibration_applied",
                               "fault_reset", "stopped", "settings_applied", "barrier", "hoist_started",
                               "hoist_stopped", "hoist_reference", "error"):
