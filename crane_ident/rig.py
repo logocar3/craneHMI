@@ -809,7 +809,10 @@ class RigCore:
                 "hoist": None if not h.enabled else {"moving": self.hoist_run is not None,
                                                      "volts": self.hoist_run["volts"] if self.hoist_run else 0.0,
                                                      "min_length_m": h.min_length_m, "max_length_m": h.max_length_m,
-                                                     "manual_max_voltage": h.manual_max_voltage},
+                                                     "manual_max_voltage": h.manual_max_voltage,
+                                                     # the length coefficients, for the check in the GUI
+                                                     "meters_per_count": h.meters_per_count, "sign": h.sign,
+                                                     "ref_counts": h.ref_counts, "ref_length_m": h.ref_length_m},
                 "theta_offset": self.theta_offset, "backend": self.backend_name,
                 "segment": None if self.seg is None else {"index": self.seg_i, "kind": self.seg["kind"],
                                                           "label": self.seg.get("label", ""),

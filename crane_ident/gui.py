@@ -158,6 +158,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         root.addWidget(split, 1)
+        pg.setConfigOptions(antialias=True, background="w", foreground="#404040")
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.addTab(self._tab_setup(), "1  Rail && pendulum")
         self.tabs.addTab(self._tab_experiments(), "2  Experiments")
@@ -171,7 +172,6 @@ class MainWindow(QtWidgets.QMainWindow):
         rl = QtWidgets.QVBoxLayout(right)
         self.panel = InstructionPanel()
         rl.addWidget(self.panel)
-        pg.setConfigOptions(antialias=True, background="w", foreground="#404040")
         self.plot_theta = pg.PlotWidget(title="Swing angle θ (deg)")
         self.plot_s = pg.PlotWidget(title="Rail position s (m): measured / reference")
         self.plot_u = pg.PlotWidget(title="Command (V)")
@@ -272,9 +272,133 @@ class MainWindow(QtWidgets.QMainWindow):
         b.clicked.connect(lambda: self._send({"op": "set_hoist_length", "length_m": self.cable_measured.value()}))
         grid.addWidget(b, 5, 2, 1, 2)
         self.cable_buttons.append(b)
+        # live length and the coefficient check: tape measurements against the configured counts -> metres line
+        self.plot_cable = pg.PlotWidget(title="Cable length (m), last 30 s", background="w")
+        self.plot_cable_cal = pg.PlotWidget(title="Check: length (m) vs raw counts", background="w")
+        for p in (self.plot_cable, self.plot_cable_cal):
+            p.showGrid(x=True, y=True, alpha=0.25)
+            p.setMinimumHeight(180)
+        self.plot_cable_cal.setLabel("bottom", "raw counts")
+        self.plot_cable_cal.addLegend(offset=(5, 5))
+        self.c_cable = self.plot_cable.plot(pen=pg.mkPen("#008a17", width=2))
+        self.c_cal_cfg = self.plot_cable_cal.plot(pen=pg.mkPen("#7a7a7a", width=2), name="configured")
+        self.c_cal_fit = self.plot_cable_cal.plot(pen=pg.mkPen("#f47230", width=1.5, style=QtCore.Qt.DashLine),
+                                                  name="fit to tape")
+        self.c_cal_pts = self.plot_cable_cal.plot(pen=None, symbol="o", symbolSize=9, symbolBrush="#257de0",
+                                                  name="tape")
+        self.c_cal_now = self.plot_cable_cal.plot(pen=None, symbol="+", symbolSize=14, symbolPen="#008a17",
+                                                  name="now")
+        grid.addWidget(self.plot_cable, 6, 0, 1, 2)
+        grid.addWidget(self.plot_cable_cal, 6, 2, 1, 2)
+        b_add = QtWidgets.QPushButton("Add check point")
+        b_add.setToolTip("Measure the cable with a tape, enter it in 'Measured length', then add the point. Move the "
+                         "cable and repeat: two or more points far apart show if meters_per_count and sign are right.")
+        b_add.clicked.connect(self._add_cable_point)
+        b_clear = QtWidgets.QPushButton("Clear points")
+        b_clear.clicked.connect(self._clear_cable_points)
+        self.b_cable_apply = QtWidgets.QPushButton("Put fit in Hardware tab")
+        self.b_cable_apply.setToolTip("Fill hoist.sign, meters_per_count, ref_counts and ref_length_m in the Hardware "
+                                      "tab from the fit (not saved: check them there and press Save, then reconnect)")
+        self.b_cable_apply.clicked.connect(self._apply_cable_fit)
+        self.b_cable_apply.setEnabled(False)
+        grid.addWidget(b_add, 7, 0, 1, 2)
+        grid.addWidget(b_clear, 7, 2)
+        grid.addWidget(self.b_cable_apply, 7, 3)
+        self.cable_check = QtWidgets.QLabel("Check: no points yet.")
+        self.cable_check.setStyleSheet("font-family: Consolas; font-size: 12px")
+        self.cable_check.setWordWrap(True)
+        self.cable_check.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        grid.addWidget(self.cable_check, 8, 0, 1, 4)
+        self.cable_buttons.append(b_add)
+        self.cable_points: list[dict] = []
+        self._cable_fit: dict | None = None
         for w in self.cable_buttons:
             w.setEnabled(False)
         return g
+
+    # -- cable coefficient check ------------------------------------------------------------------------------
+    def _hoist_coeffs(self) -> dict | None:
+        h = (self.status or {}).get("hoist") or {}
+        if "meters_per_count" not in h:
+            return None
+        return {k: h[k] for k in ("meters_per_count", "sign", "ref_counts", "ref_length_m")}
+
+    def _add_cable_point(self):
+        raw = (self.status or {}).get("cable_raw")
+        if raw is None:
+            self.log("Cable check: no raw cable reading (connect, hoist enabled)")
+            return
+        tape = float(self.cable_measured.value())
+        self.cable_points.append({"raw": int(raw), "tape": tape, "computed": (self.status or {}).get("cable")})
+        self.log(f"Cable check point {len(self.cable_points)}: tape {tape:.4f} m at raw {int(raw):,}")
+        self._update_cable_check()
+
+    def _clear_cable_points(self):
+        self.cable_points = []
+        self._update_cable_check()
+
+    def _update_cable_check(self):
+        """Redraw the check plot and describe how well the configured coefficients match the tape."""
+        pts = self.cable_points
+        cfg = self._hoist_coeffs()
+        raw_now = (self.status or {}).get("cable_raw")
+        len_now = (self.status or {}).get("cable")
+        xs = [p["raw"] for p in pts] + ([raw_now] if raw_now is not None else [])
+        self.c_cal_pts.setData([p["raw"] for p in pts], [p["tape"] for p in pts])
+        self.c_cal_now.setData([raw_now] if raw_now is not None and len_now is not None else [],
+                               [len_now] if raw_now is not None and len_now is not None else [])
+        lines = []
+        if xs and cfg:
+            lo, hi = min(xs), max(xs)
+            pad = max(1.0, 0.1 * (hi - lo))
+            gx = np.array([lo - pad, hi + pad], dtype=float)
+            slope_cfg = cfg["sign"] * cfg["meters_per_count"]
+            self.c_cal_cfg.setData(gx, cfg["ref_length_m"] + slope_cfg * (gx - cfg["ref_counts"]))
+            lines.append(f"configured: sign {cfg['sign']:+d}, meters_per_count {cfg['meters_per_count']:.6g}, "
+                         f"ref {cfg['ref_counts']:,} counts = {cfg['ref_length_m']:.4f} m")
+            if pts:
+                err = [1000 * (cfg["ref_length_m"] + slope_cfg * (p["raw"] - cfg["ref_counts"]) - p["tape"])
+                       for p in pts]
+                lines.append("configured - tape [mm]: " + ", ".join(f"{e:+.1f}" for e in err)
+                             + f"   (rms {math.sqrt(sum(e * e for e in err) / len(err)):.1f} mm)")
+        else:
+            self.c_cal_cfg.setData([], [])
+        self._cable_fit = None
+        raws = np.array([p["raw"] for p in pts], dtype=float)
+        if len(pts) >= 2 and np.ptp(raws) > 0:
+            tapes = np.array([p["tape"] for p in pts])
+            a, b = np.polyfit(raws, tapes, 1)
+            resid = 1000 * (a * raws + b - tapes)
+            gx = np.array([raws.min(), raws.max()])
+            self.c_cal_fit.setData(gx, a * gx + b)
+            ref = int(raws[-1])
+            self._cable_fit = {"sign": 1 if a >= 0 else -1, "meters_per_count": float(f"{abs(a):.6g}"), "ref_counts": ref,
+                               "ref_length_m": round(float(a * ref + b), 6)}
+            f = self._cable_fit
+            text = (f"fit to tape:  sign {f['sign']:+d}, meters_per_count {f['meters_per_count']:.6g}"
+                    + (f"   (rms residual {math.sqrt(np.mean(resid ** 2)):.1f} mm)" if len(pts) > 2 else ""))
+            if cfg:
+                if f["sign"] != cfg["sign"]:
+                    text += "\n  -> SIGN IS WRONG: the length goes the other way than configured"
+                if cfg["meters_per_count"] > 0:
+                    rel = 100 * (f["meters_per_count"] - cfg["meters_per_count"]) / cfg["meters_per_count"]
+                    text += f"\n  -> meters_per_count {'OK' if abs(rel) < 1 else 'off'}: fit is {rel:+.2f} % vs configured"
+            lines.append(text)
+        else:
+            self.c_cal_fit.setData([], [])
+            lines.append("Add points at two or more cable lengths (far apart) to check meters_per_count and sign;"
+                         " one point checks only the offset ('Set cable length' fixes that).")
+        self.cable_check.setText("\n".join(lines))
+        self.b_cable_apply.setEnabled(self._cable_fit is not None)
+
+    def _apply_cable_fit(self):
+        if not self._cable_fit:
+            return
+        missing = self.hw_form.edit_values("hoist", self._cable_fit)
+        if missing:
+            self.log(f"Cable fit: the Hardware tab has no {', '.join(missing)} (older CHAT_SAC?)")
+        self.log("Cable fit put in the Hardware tab (" + ", ".join(f"{k}={v}" for k, v in self._cable_fit.items())
+                 + "): review it there, press Save, then Disconnect/Connect.")
 
     def _max_manual_s(self) -> float:
         try:
@@ -378,7 +502,10 @@ class MainWindow(QtWidgets.QMainWindow):
         g3l.addWidget(self.sim_op)
         lay.addWidget(g3)
         lay.addStretch(1)
-        return w
+        scroll = QtWidgets.QScrollArea()      # the cable plots need room: scroll rather than squeeze
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(w)
+        return scroll
 
     def _tab_experiments(self):
         w = QtWidgets.QWidget()
@@ -888,6 +1015,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self.c_s.setData(t, b[:, COL["s"]])
             self.c_sref.setData(t, b[:, COL["s_ref"]], connect="finite")
             self.c_u.setData(t, b[:, COL["volts"]])
+            cable = b[:, COL["cable"]]
+            if np.isfinite(cable).any():
+                self.c_cable.setData(t, cable, connect="finite")
+                if now - getattr(self, "_cable_check_t", 0.0) > 0.2:
+                    self._cable_check_t = now
+                    self._update_cable_check()
             last = b[-1]
             mode = MODES[int(last[COL["mode"]])] if int(last[COL["mode"]]) < len(MODES) else "?"
             seg = (self.status.get("segment") or {})

@@ -136,25 +136,41 @@ class HardwareConfigForm(QtWidgets.QWidget):
         self.path_label.setText(f"{self.path}  (edited, not saved)")
 
     # -- values -----------------------------------------------------------------------------------------------
+    @staticmethod
+    def _set_widget(w, value) -> None:
+        if isinstance(w, QtWidgets.QComboBox):
+            w.setCurrentText(str(value))
+        elif isinstance(w, QtWidgets.QCheckBox):
+            w.setChecked(bool(value))
+        elif isinstance(w, QtWidgets.QSpinBox):
+            w.setValue(int(value))
+        elif isinstance(w, QtWidgets.QDoubleSpinBox):
+            w.setValue(float(value))
+        else:
+            w.setText("" if value is None else str(value))
+
     def set_config(self, cfg: HardwareConfig) -> None:
         self._loading = True
         try:
             data = cfg.to_dict()
             for (section, name), w in self._form.items():
-                value = data[name] if not section else data[section][name]
-                if isinstance(w, QtWidgets.QComboBox):
-                    w.setCurrentText(str(value))
-                elif isinstance(w, QtWidgets.QCheckBox):
-                    w.setChecked(bool(value))
-                elif isinstance(w, QtWidgets.QSpinBox):
-                    w.setValue(int(value))
-                elif isinstance(w, QtWidgets.QDoubleSpinBox):
-                    w.setValue(float(value))
-                else:
-                    w.setText("" if value is None else str(value))
+                self._set_widget(w, data[name] if not section else data[section][name])
         finally:
             self._loading = False
         self.error.setText("")
+
+    def edit_values(self, section: str, values: dict) -> list[str]:
+        """Put ``values`` into the form as unsaved edits (the operator reviews them and presses Save).
+        Returns the names this version of the form does not have."""
+        missing = []
+        for name, value in values.items():
+            w = self._form.get((section, name))
+            if w is None:
+                missing.append(f"{section}.{name}")
+            else:
+                self._set_widget(w, value)
+        self._changed()
+        return missing
 
     def config(self) -> HardwareConfig:
         data = HardwareConfig().to_dict()
