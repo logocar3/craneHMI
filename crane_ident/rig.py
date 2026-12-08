@@ -50,7 +50,7 @@ from typing import Any
 import numpy as np
 
 from . import safety
-from .hw import IGOR_ROOT, IdentSimBackend, load_config, make_backend, swing_angle
+from .hw import IGOR_ROOT, IdentSimBackend, load_config_checked, make_backend, swing_angle
 from .trajectories import smooth_move
 
 SEG_CODES = {"none": 0, "idle": 1, "hold": 2, "move": 3, "traj": 4, "home": 5, "ramp": 6, "volts": 7, "brake": 8}
@@ -68,7 +68,7 @@ class RigFault(RuntimeError):
 class RigCore:
     def __init__(self, settings: dict[str, Any], calibration: dict[str, Any] | None = None):
         self.settings = settings
-        self.cfg = load_config(settings["hardware_config"], settings.get("backend"))
+        self.cfg, self.config_warnings = load_config_checked(settings["hardware_config"], settings.get("backend"))
         self.backend_name = self.cfg.backend
         self.dt = float(self.cfg.loop.control_dt)
         self.backend = None
@@ -85,6 +85,8 @@ class RigCore:
         self.hoist_run: dict[str, Any] | None = None   # manual cable move: volts, t_end (ticks)
         self.apply_calibration(self.calibration)
         self._reset_control()
+        for warning in self.config_warnings:
+            self.event("warning", message=warning)
 
     # ------------------------------------------------------------------ setup
     def _reset_control(self):

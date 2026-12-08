@@ -86,7 +86,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, settings_path: Path | None = None):
         super().__init__()
         self.setWindowTitle("Gantry crane identification - igor_ident")
-        self.settings = load_settings(settings_path)
+        settings_warnings: list[str] = []
+        self.settings = load_settings(settings_path, settings_warnings)
         self.settings_path = settings_path
         self.cal = Calibration()
         self.protocol = load_protocol()
@@ -98,6 +99,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.last_hb = 0.0
         self.proc: QtCore.QProcess | None = None
         self._build()
+        for warning in settings_warnings:
+            self.log(f"WARNING: {warning}")
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(33)
@@ -833,6 +836,8 @@ class MainWindow(QtWidgets.QMainWindow):
             elif ev["type"] == "connect_failed":
                 self._connecting = False
                 self._report_connect_failed(ev)
+            elif ev["type"] == "warning":
+                self.log(f"WARNING: {ev.get('message')}")
             elif ev["type"] == "error" and ev.get("trace"):
                 self._log_trace(ev["trace"])
             if ev["type"] in ("connected", "disconnected", "fault", "home_done", "breakaway", "calibration_applied",

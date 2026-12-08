@@ -41,6 +41,7 @@ SETTINGS = Path("settings") / "rig_settings.json"
 MACHINE_KEYS = ("hardware_config", "backend", "theta_sign")
 SKIP_DIRS = {"__pycache__", ".pytest_cache"}
 SKIP_SUFFIXES = {".pyc", ".pyo"}
+CODE_SUFFIXES = {".py"}
 
 
 def chat_sac_root() -> Path:
@@ -103,13 +104,17 @@ def main(argv=None) -> int:
         if dst.is_file() and filecmp.cmp(src, dst, shallow=False):
             same += 1
             continue
-        if dst.is_file() and dst.stat().st_mtime > src.stat().st_mtime + 2:
+        newer = dst.is_file() and dst.stat().st_mtime > src.stat().st_mtime + 2
+        if newer and src.suffix not in CODE_SUFFIXES:
             kept_newer.append(dst)            # edited in the destination (e.g. a document): never overwrite
             print(f"  kept    {dst.relative_to(dest)}  (newer in the destination; copy by hand if wanted)")
             continue
+        # Code is always replaced: a sync tool (OneDrive) can make an old copy look newer, and mixing old
+        # CHAT_SAC code with new igor_ident code breaks the GUI.
         tag = "changed" if dst.exists() else "new"
         new, changed = new + (tag == "new"), changed + (tag == "changed")
-        print(f"  {tag:7s} {dst.relative_to(dest)}")
+        note = "  (code newer in the destination: overwritten anyway)" if newer else ""
+        print(f"  {tag:7s} {dst.relative_to(dest)}{note}")
         if not args.dry_run:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)

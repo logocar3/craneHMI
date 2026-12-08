@@ -8,14 +8,14 @@ Rail & pendulum tab) in the file at once, without saving other edits of the form
 """
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Callable
 
 from PySide6 import QtCore, QtWidgets
 
-from .hw import HardwareConfig  # noqa: F401  (puts CHAT_SAC on sys.path)
-from cartpole_rl.hardware.config import load_hardware_config, save_hardware_config  # noqa: E402
+from .hw import HardwareConfig, load_config_checked  # noqa: F401  (puts CHAT_SAC on sys.path)
+from cartpole_rl.hardware.config import save_hardware_config  # noqa: E402
 from cartpole_rl.hardware.gui import CHOICES, OPTIONAL_INT, OPTIONAL_STR, SECTION_TITLES, TOOLTIPS  # noqa: E402
 
 PLACEMENT = {"device": 0, "encoders": 0, "output": 1, "hoist": 2, "failsafe": 2, "safety": 2, "loop": 2,
@@ -24,7 +24,7 @@ PLACEMENT = {"device": 0, "encoders": 0, "output": 1, "hoist": 2, "failsafe": 2,
 
 def read_config(path: Path) -> HardwareConfig:
     """The configuration in ``path`` as written (no backend override); defaults when the file is missing."""
-    return load_hardware_config(path) if Path(path).is_file() else HardwareConfig()
+    return load_config_checked(path)[0] if Path(path).is_file() else HardwareConfig()
 
 
 def set_hoist_reference(path: Path, ref_counts: int, ref_length_m: float) -> HardwareConfig:
@@ -77,7 +77,12 @@ class HardwareConfigForm(QtWidgets.QWidget):
         self._add(form, "", "backend", defaults.backend)
         self._add(form, "", "record_dir", defaults.record_dir)
         columns[0].addWidget(general)
-        for section, column in PLACEMENT.items():
+        # The sections this CHAT_SAC version has (an older bundled copy may lack e.g. hoist; a newer one may
+        # have more, placed in the last column).
+        present = [f.name for f in fields(defaults) if is_dataclass(getattr(defaults, f.name))]
+        order = [s for s in PLACEMENT if s in present] + [s for s in present if s not in PLACEMENT]
+        for section in order:
+            column = PLACEMENT.get(section, 2)
             box = QtWidgets.QGroupBox(SECTION_TITLES.get(section, section))
             form = QtWidgets.QFormLayout(box)
             value = getattr(defaults, section)
@@ -180,8 +185,10 @@ class HardwareConfigForm(QtWidgets.QWidget):
     def load(self, path: Path) -> None:
         self.path = Path(path)
         try:
-            self.set_config(read_config(self.path))
+            cfg, warnings = load_config_checked(self.path) if self.path.is_file() else (HardwareConfig(), [])
+            self.set_config(cfg)
             self.path_label.setText(str(self.path) + ("" if self.path.is_file() else "  (missing: defaults)"))
+            self.error.setText("\n".join("Warning: " + w for w in warnings))
         except (ValueError, OSError) as error:
             self.error.setText(f"Cannot read {self.path.name}: {error}")
 

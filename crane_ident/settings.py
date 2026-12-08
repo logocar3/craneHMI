@@ -93,15 +93,35 @@ def _merge(base: dict, override: dict) -> dict:
     return out
 
 
-def load_settings(path: Path | None = None) -> dict[str, Any]:
+def load_settings(path: Path | None = None, warnings: list[str] | None = None) -> dict[str, Any]:
+    """The settings file merged over DEFAULTS. Keys missing from the file take their default and keys this
+    version does not use are dropped; both are described in ``warnings`` (when a list is given)."""
     path = Path(path or SETTINGS_PATH)
     data = {}
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8"))
+        if warnings is not None:
+            warnings.extend(_settings_differences(DEFAULTS, data, path.name))
     out = _merge(DEFAULTS, data)
     for section, defaults in DEFAULTS.items():      # drop keys a newer version no longer uses
         if isinstance(defaults, dict) and isinstance(out.get(section), dict):
             out[section] = {k: v for k, v in out[section].items() if k in defaults}
+    return out
+
+
+def _settings_differences(defaults: dict, data: dict, name: str) -> list[str]:
+    missing, unknown = [], []
+    for key, default in defaults.items():
+        if key not in data:
+            missing.append(key if isinstance(default, dict) else f"{key} (default {default!r})")
+        elif isinstance(default, dict) and isinstance(data[key], dict):
+            missing += [f"{key}.{k} (default {v!r})" for k, v in default.items() if k not in data[key]]
+            unknown += [f"{key}.{k}" for k in data[key] if k not in default]
+    out = []
+    if missing:
+        out.append(f"{name}: missing, defaults used: " + ", ".join(missing))
+    if unknown:
+        out.append(f"{name}: not used by this version, ignored: " + ", ".join(unknown))
     return out
 
 

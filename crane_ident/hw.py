@@ -12,9 +12,11 @@ module only adds:
 """
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -58,10 +60,62 @@ def resolve_config_path(path: str | Path) -> Path:
 
 
 def load_config(path: str | Path, backend: str | None = None) -> HardwareConfig:
-    cfg = load_hardware_config(resolve_config_path(path))
+    return load_config_checked(path, backend)[0]
+
+
+# What igor_ident uses of a hardware configuration that an older CHAT_SAC copy may lack: stand-ins (disabled).
+_NO_HOIST = SimpleNamespace(enabled=False, source="", meters_per_count=0.0, sign=1, ref_counts=0, ref_length_m=0.0,
+                            output_mode="none", output_channel=2, invert=False, manual_max_voltage=0.0,
+                            min_length_m=0.0, max_length_m=0.0)
+
+
+def load_config_checked(path: str | Path, backend: str | None = None) -> tuple[HardwareConfig, list[str]]:
+    """The hardware configuration and plain-language warnings instead of errors where defaults will do:
+
+    * a section or key missing from the file takes the default of this CHAT_SAC version;
+    * a section or key this CHAT_SAC version does not know (file written by a newer version) is ignored;
+    * an attribute igor_ident needs but this CHAT_SAC version lacks (e.g. ``hoist`` in an old deployed copy)
+      gets a disabled stand-in.
+    Invalid values are still errors."""
+    file = resolve_config_path(path)
+    warnings: list[str] = []
+    raw = json.loads(file.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"{file.name}: the hardware config must be a JSON object")
+    defaults = HardwareConfig().to_dict()
+    for key in [k for k in raw if k not in defaults]:
+        warnings.append(f"{file.name}: '{key}' is unknown to the CHAT_SAC code in {CHAT_SAC_ROOT} (older version?): "
+                        "ignored")
+        del raw[key]
+    for name, default in defaults.items():
+        if name not in raw:
+            if isinstance(default, dict):
+                hint = " (no cable hoist)" if name == "hoist" else ""
+                warnings.append(f"{file.name}: no '{name}' section: defaults used{hint}")
+            elif name not in ("schema_version",):
+                warnings.append(f"{file.name}: no '{name}': default {default!r} used")
+            continue
+        if isinstance(default, dict) and isinstance(raw[name], dict):
+            extra = [k for k in raw[name] if k not in default]
+            for k in extra:
+                del raw[name][k]
+            if extra:
+                warnings.append(f"{file.name}: {name}.{', '.join(extra)} unknown to the CHAT_SAC code in "
+                                f"{CHAT_SAC_ROOT} (older version?): ignored")
+            missing = [k for k in default if k not in raw[name]]
+            if missing:
+                warnings.append(f"{file.name}: missing in '{name}': "
+                                + ", ".join(f"{k} (default {default[k]!r})" for k in missing))
     if backend:
-        cfg = HardwareConfig.from_dict({**cfg.to_dict(), "backend": backend})
-    return cfg
+        raw["backend"] = backend
+    cfg = HardwareConfig.from_dict(raw)
+    if not hasattr(cfg, "hoist"):
+        object.__setattr__(cfg, "hoist", _NO_HOIST)
+        warnings.append(f"The CHAT_SAC code in {CHAT_SAC_ROOT} is older than igor_ident (no cable hoist): the hoist "
+                        "is disabled. Run deploy_gui.py again to update CHAT_SAC/cartpole_rl.")
+    if not hasattr(cfg, "hoist_mode"):
+        object.__setattr__(cfg, "hoist_mode", "none")
+    return cfg, warnings
 
 
 class IdentSimBackend(SimulatedBackend):
@@ -146,7 +200,8 @@ class IdentSimBackend(SimulatedBackend):
     # -- I/O -------------------------------------------------------------------------------------
     def read(self) -> Measurement:
         x, phi = self.sim.measure()
-        return Measurement(float(x) + self.encoder_offset, wrap_angle(float(phi)), self._time, **self._hoist_fields())
+        extra = self._hoist_fields() if hasattr(self, "_hoist_fields") else {}     # older CHAT_SAC: no hoist
+        return Measurement(float(x) + self.encoder_offset, wrap_angle(float(phi)), self._time, **extra)
 
     def write_voltage(self, volts: float) -> float:
         volts = float(volts)
@@ -171,7 +226,8 @@ class IdentSimBackend(SimulatedBackend):
         dt = self.sim.config.control_dt
         self._t_sim += dt
         self._apply_hold(dt)
-        self._advance_hoist(dt)
+        if hasattr(self, "_advance_hoist"):
+            self._advance_hoist(dt)
         self._volts = volts
         self._time += dt
         return volts
@@ -189,4 +245,4 @@ def make_backend(config: HardwareConfig, sim_settings: dict[str, Any] | None = N
 
 
 __all__ = ["Backend", "CHAT_SAC_ROOT", "HardwareConfig", "IGOR_ROOT", "IdentSimBackend", "Measurement",
-           "PoKeysBackend", "load_config", "make_backend", "resolve_config_path", "swing_angle", "wrap_angle"]
+           "PoKeysBackend", "load_config", "load_config_checked", "make_backend", "resolve_config_path", "swing_angle", "wrap_angle"]
