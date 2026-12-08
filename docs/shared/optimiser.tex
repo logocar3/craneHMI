@@ -1,0 +1,17 @@
+% Shared: the Levenberg--Marquardt optimiser used by every fit.
+% Used by pendulum_identification.tex and system_identification.tex. EDIT FREELY: both documents change.
+Every criterion is a sum of squares $J=\|r(p)\|^2$ of weighted residuals and regulariser terms, minimised by a
+scaled Levenberg--Marquardt method:
+\begin{enumerate}
+\item \MethodJacobian
+\item With $H=\mathcal{J}^\top\mathcal{J}$, $g=\mathcal{J}^\top r$ and $D=\mathrm{diag}(H)$, four trial steps
+  $\Delta p=-(H+\mu_k D)^{-1}g$ for $\mu_k\in\{0.1,1,10,100\}\,\mu$ are evaluated together. Every component of a
+  step is limited to $|\Delta p_i|\le10$: the parameters are logits, logarithms and network weights, where a change
+  of 10 already saturates a sigmoid, and the near-zero curvature of saturated parameters would otherwise give
+  steps that saturate everything at once, where the gradient vanishes.
+\item The best trial is accepted only if it decreases $J$; then $\mu\leftarrow\max(0.3\,\mu_k,10^{-9})$. If no
+  trial decreases $J$, $p$ is kept and $\mu\leftarrow1000\,\mu$.
+\item Stop after two consecutive accepted steps with relative decrease below $10^{-10}$, when $\mu>10^{10}$, or
+  at the iteration limit.
+\end{enumerate}
+The start is $\mu=10^{-3}$. $J$ never increases, so the result is never worse than the start.

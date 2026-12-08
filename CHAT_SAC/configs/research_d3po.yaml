@@ -1,0 +1,77 @@
+# D3PO starting preset (vector reward, preference-conditioned PPO); no convergence claim.
+# Ambadkar et al., arXiv:2602.07764 — https://ambadkar.com/d3po/
+# reward.objectives is the vector reward: one return (and one value head) per objective.
+# reward.expression is the scalar the run logs and evaluates (here the plain sum).
+# Draw the objectives on the reward canvas: a rectangle or lasso around each objective's blocks.
+# Every episode samples a preference w (Dirichlet, preference_concentration 1 = uniform on the
+# simplex); evaluation and exported policies act with d3po.evaluation_preference (null = equal).
+# Fixed plant, no curriculum: a starting point for multi-objective experiments.
+algorithm: d3po
+environment:
+  history_length: 16
+  history_stride: 10
+  recent_action_steps: 3
+  episode_seconds: 12.0
+  success_angle_deg: 10.0
+  success_cart_position: null
+  success_hold_seconds: 2.0
+  operating_clearance: 0.2
+d3po:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003
+  lr_schedule: plateau
+  gamma: 0.9994988714245354
+  batch_size: 1024
+  max_grad_norm: 0.5
+  gae_lambda: 0.995
+  clip_epsilon: 0.2
+  value_clip: null            # D3PO's critic loss is a plain MSE per objective
+  value_coefficient: 0.5
+  entropy_coefficient: 0.0
+  normalize_advantage: true   # per objective, before the preference weights them
+  target_kl: 0.03
+  epochs: 10
+  rollout_steps: 512          # Per environment: 1.024 simulated seconds at 500 Hz.
+  diversity_coefficient: 0.01 # lambda_div
+  diversity_scale: 1.0        # alpha: target KL = alpha * |w - w'|_1
+  preference_noise: 0.05      # std of the perturbation that makes the nearby preference w'
+  preference_concentration: 1.0
+  evaluation_preference: null # e.g. [0.6, 0.2, 0.2]; null = equal weights
+training:
+  total_transitions: 100000000
+  num_envs: 64
+  rollout_steps: 8  # Collection/control polling chunk, not the D3PO update horizon.
+  seed: 7
+  device: cuda
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  torch_threads: 1
+curriculum:
+  enabled: false
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_D3PO
+reward:
+  revision: 0
+  objectives:
+  - name: balance
+    expression: (dt / 0.02) * (0.5 * (1 + cos(phi))) - 10 * terminated
+  - name: effort
+    expression: -(dt / 0.02) * 0.01 * action**2
+  - name: edge
+    expression: -(dt / 0.02) * 0.1 * clip((abs(x) - 0.2) / 0.1, 0, 1)**2
+schema_version: 1

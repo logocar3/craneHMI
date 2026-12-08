@@ -1,0 +1,24 @@
+# igor_ident: acquisition GUI, rig controller, identification and report.
+# No Torch needed. Hardware access is imported from ../CHAT_SAC (cartpole_rl.hardware),
+# so keep the CHAT_SAC folder next to this one; its own requirements are not needed here.
+# Pins match ../CHAT_SAC/requirements-hardware.txt and the SAC venv (Python 3.12) where tested.
+#
+#   D:\Projects\RL\SAC\Scripts\python.exe -m pip install -r requirements.txt
+
+numpy==2.5.5
+scipy==1.18.1
+matplotlib==3.11.2
+PyYAML==6.0.3
+
+# Operator GUI (crane_gui.py)
+PySide6-Essentials==6.11.3
+pyqtgraph==0.14.0
+
+# Real rig only: PoKeys57 over USB-HID (module "hid", cython-hidapi).
+# Do NOT also install the unrelated PyPI package "hid": it imports under the same name.
+hidapi==0.15.0
+
+# Tests
+pytest==9.2.0
+
+# Optional, not pip: a LaTeX distribution with latexmk, IEEEtran and pdfpages for `analyze.py ... --pdf`.

@@ -1,0 +1,263 @@
+simulator:
+  cart_mass: 4.0
+  pole_mass: 0.36
+  com_length: 0.451
+  pole_length: 0.5
+  pole_inertia: 0.08433
+  gravity: 9.81
+  cart_viscous: 10.0
+  cart_coulomb: 3.15
+  cart_static: 3.25
+  pole_viscous: 0.00145
+  pole_coulomb: 0.0
+  cart_smooth_speed: 0.02
+  pole_smooth_speed: 0.05
+  friction_mode: stiction
+  cart_positive_scale: 1.0
+  cart_negative_scale: 1.02
+  age_years: 0.0
+  cart_coulomb_multiplier_20y: 2.5
+  cart_viscous_multiplier_20y: 2.0
+  pole_friction_multiplier_20y: 2.0
+  force_limit: 42.5
+  force_per_volt: 2.25
+  position_limit: 0.5
+  control_dt: 0.01
+  integration_substeps: 4
+  input_delay_samples: 2
+  input_delay_range: null
+  x_quantum: 4.39453125e-05
+  angle_bins: 16384
+  x_noise_std: 0.0
+  angle_noise_std: 0.0
+environment:
+  history_length: 8
+  history_stride: 4
+  recent_action_steps: 4
+  episode_seconds: 10.0
+  success_angle_deg: 10.0
+  success_cart_position: 0.2
+  success_hold_seconds: 2.0
+  operating_clearance: 0
+sac:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003
+  actor_learning_rate: null
+  critic_learning_rate: null
+  alpha_learning_rate: null
+  lr_schedule: constant
+  lr_plateau_factor: 0.5
+  lr_plateau_patience: 5
+  lr_plateau_cooldown: 2
+  lr_plateau_min_delta: 0.01
+  lr_min_factor: 0.1
+  lr_plateau_grace_evaluations: 2
+  lr_schedule_alpha: false
+  lr_restart_on_stage_change: true
+  actor_scale_mode: bounded_log_std
+  log_std_min: -5.0
+  log_std_max: 2.0
+  policy_update_interval: 1
+  target_update_interval: 1
+  gamma: 0.9994988714245354
+  tau: 0.005
+  alpha_init: 0.2
+  min_alpha: null
+  max_alpha: null
+  fixed_alpha: false
+  target_entropy: auto
+  batch_size: 256
+  replay_capacity: 300000
+  replay_device: same
+  max_grad_norm: 10.0
+training:
+  total_transitions: 97348352
+  num_envs: 64
+  rollout_steps: 8
+  updates_per_batch: 32
+  learning_starts: 50000
+  random_action_hold_steps: 10
+  seed: 7
+  device: cuda
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  save_replay: true
+  best_checkpoint_include_replay: true
+  torch_threads: 1
+curriculum:
+  enabled: false
+  increment: 0.1
+  final_success_threshold: 0.9
+  rail_hit_threshold: 0.0
+  consecutive_passes: 3
+  validation_episodes: 20
+  eval_every: 50000
+  min_stage_steps: 50000
+  transition_warmup: 10000
+staged_curriculum:
+  enabled: false
+  delay_ranges:
+  - - 0
+    - 1
+  - - 0
+    - 2
+  - - 1
+    - 3
+  friction_upper_bounds:
+  - 0.1
+  - 0.2
+  - 0.35
+  - 0.5
+  - 0.7
+  - 1.0
+  friction_lower_ratio: 0.5
+  penalty_fractions:
+  - 0.1
+  - 0.2
+  - 0.3
+  - 0.4
+  - 0.5
+  - 0.6
+  - 0.7
+  - 0.8
+  - 0.9
+  - 1.0
+  input_penalty_max: 0.01
+  edge_penalty_max: 0.1
+  edge_soft_zone: 0.1
+  terminal_penalty: 10.0
+  reward_reference_dt: 0.02
+  final_success_threshold: 0.9
+  rail_hit_threshold: 0.0
+  consecutive_passes: 3
+  validation_episodes: 20
+  eval_every: 5000
+  min_stage_steps: 10000
+  transition_warmup: 10000
+  continue_after_complete: true
+learning_schedule:
+  enabled: true
+  continue_after_complete: true
+  defaults:
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi))) - 10 * terminated
+      revision: 0
+  mode: adaptive
+  adaptive:
+    enabled: true
+    update_ranges: true
+    parameter_update_policy: one_at_a_time
+    parameters:
+      friction_scale:
+        distribution: uniform
+        initial_range:
+        - 0.0
+        - 0.0
+        allowed_range:
+        - 0.0
+        - 1.0
+        movable_boundary: upper
+        increase_step: 0.05
+        decrease_step: 0.01
+        integer: false
+      input_delay_samples:
+        distribution: uniform
+        initial_range:
+        - 2.0
+        - 2.0
+        allowed_range:
+        - 1.0
+        - 3.0
+        movable_boundary: both
+        increase_step: 0.05
+        decrease_step: 0.025
+        integer: false
+    fixed: {}
+    evaluation:
+      every_transitions: 5000
+      distribution_episodes: 50
+      frontier_episodes: 50
+      seed: 1000000
+      benchmark_episodes: 20
+      benchmark_seed: 2000000
+      deterministic_actor: true
+      success_threshold_high: 0.9
+      success_threshold_low: 0.6
+      passes_to_increase: 3
+      failures_to_decrease: 2
+      cooldown_evaluations: 2
+      min_transitions_after_change: 5000
+      max_rail_hit_rate_to_increase: 0.0
+      max_rail_hit_rate_emergency: 0.1
+    on_failure:
+      contract_range: true
+      rollback_actor: false
+    after_targets_reached:
+      keep_training: true
+      freeze_ranges: true
+    logging:
+      record_every_update: true
+      plot_frontier_and_distribution: true
+    phases:
+    - name: balance
+      parameter: null
+      reward:
+        expression: (dt / 0.02) * (0.5 * (1 + cos(phi))) - 10 * terminated
+    - name: centre
+      parameter: null
+      reward:
+        expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) + 0.25 * (1 + cos(phi)) *
+          (1 - clip((x / 0.3)**2, 0, 1))) - 10 * terminated
+    - name: friction
+      parameter: friction_scale
+    - name: delay
+      parameter: input_delay_samples
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_adaptive_phases_100m
+reward:
+  expression: (dt / 0.02) * ((2 - abs(x_dot)*0.8 - abs(u_dot)*0.0003) *  (abs(phi)
+    < 5/180*pi)  - abs(u_dot)*0.0001 - abs(u)*0.01   + 0.5 * (1 + cos(phi))) - 10
+    * terminated +  (abs(phi) < 5/180*pi) * ((0.6 - abs(x))*2  - abs(u)*0.01 )*1
+  revision: 9
+schema_version: 1
+algorithm: td3
+td3:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003
+  actor_learning_rate: 0.0001
+  critic_learning_rate: 0.0001
+  lr_schedule: constant
+  lr_plateau_factor: 0.5
+  lr_plateau_patience: 5
+  lr_plateau_cooldown: 2
+  lr_plateau_min_delta: 1.0
+  lr_min_factor: 0.1
+  lr_plateau_grace_evaluations: 2
+  lr_restart_on_stage_change: true
+  gamma: 0.99
+  batch_size: 1024
+  max_grad_norm: 10.0
+  tau: 0.001
+  policy_update_interval: 2
+  exploration_noise: 0.1
+  target_policy_noise: 0.2
+  target_noise_clip: 0.5
+  replay_capacity: 300000
+  replay_device: same

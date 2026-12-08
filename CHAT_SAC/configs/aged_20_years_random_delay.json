@@ -1,0 +1,104 @@
+{
+  "schema_version": 2,
+  "algorithm": "Stable-Baselines3 SAC",
+  "simulator": {
+    "cart_mass": 4.0,
+    "pole_mass": 0.36,
+    "com_length": 0.451,
+    "pole_length": 0.5,
+    "pole_inertia": 0.08433,
+    "gravity": 9.81,
+    "cart_viscous": 10.0,
+    "cart_coulomb": 3.15,
+    "cart_static": 3.25,
+    "pole_viscous": 0.00145,
+    "pole_coulomb": 0.0,
+    "cart_smooth_speed": 0.02,
+    "pole_smooth_speed": 0.05,
+    "friction_mode": "stiction",
+    "cart_positive_scale": 1.0,
+    "cart_negative_scale": 1.02,
+    "age_years": 20.0,
+    "cart_coulomb_multiplier_20y": 2.5,
+    "cart_viscous_multiplier_20y": 2.0,
+    "pole_friction_multiplier_20y": 2.0,
+    "force_limit": 22.5,
+    "force_per_volt": 2.25,
+    "position_limit": 0.5,
+    "control_dt": 0.002,
+    "integration_substeps": 4,
+    "input_delay_samples": 2,
+    "input_delay_range": [
+      1,
+      3
+    ],
+    "x_quantum": 4.39453125e-05,
+    "angle_bins": 16384,
+    "x_noise_std": 0.0,
+    "angle_noise_std": 0.0
+  },
+  "environment": {
+    "history_length": 16,
+    "history_stride": 10,
+    "recent_action_steps": 3,
+    "episode_seconds": 12.0
+  },
+  "training": {
+    "total_timesteps": 3000000,
+    "seed": 7,
+    "num_envs": 8,
+    "learning_rate": 0.0003,
+    "buffer_size": 300000,
+    "learning_starts": 50000,
+    "batch_size": 256,
+    "gamma": 0.9994988714245354,
+    "tau": 0.005,
+    "ent_coef": "auto_0.2",
+    "net_arch": [
+      128,
+      128
+    ],
+    "train_freq": 1,
+    "gradient_steps": null,
+    "eval_every": 100000,
+    "eval_episodes": 8,
+    "eval_seed": 1000000,
+    "test_seed": 2000000,
+    "checkpoint_every": 500000,
+    "torch_threads": 1,
+    "device": "cpu",
+    "output": "runs/sac_aged20_random_delay_seed7",
+    "resume": null,
+    "replay_buffer": null,
+    "save_replay": false,
+    "verbose": 1
+  },
+  "observation_normalization": {
+    "type": "fixed; no fitted statistics or VecNormalize",
+    "frame": [
+      "x_quantized / simulator.position_limit",
+      "sin(phi_quantized)",
+      "cos(phi_quantized)",
+      "previous_issued_action"
+    ],
+    "history_order": "oldest to newest; every history_stride-th frame, including the newest",
+    "history_span_seconds": 0.3,
+    "recent_actions": "append recent_action_steps consecutive issued commands, oldest to newest",
+    "reset_padding": "repeat first sensor frame, previous_action=0",
+    "dimension": 67,
+    "action": "normalized issued command voltage in [-1, 1]; command_V = action * input_voltage_limit; command_N = command_V * force_per_volt = action * force_limit; actuator applies the delayed command",
+    "policy_and_critic_inputs": "identical measurement/action histories"
+  },
+  "actuator_command": {
+    "input_voltage_limit_V": 10.0,
+    "force_per_volt_N_per_V": 2.25,
+    "voltage_meaning": "drive command voltage; motor terminal voltage is not modeled"
+  },
+  "reward": {
+    "running_scale": 0.1,
+    "terminal_rail_penalty": -10.0,
+    "note": "Running reward is weighted by physical time; SAC learning is not rate-invariant."
+  },
+  "model_revision": "2.1",
+  "scenario_notes": "Assumed 20-year aging scenario with per-episode delay sampled from 1,2,3. Reference friction adjusted for slight movement at a 1.5 V sine with 2.25 N/V. Full scale is +/-10 V, +/-22.5 N. Age factors remain optional stress settings."
+}

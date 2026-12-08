@@ -1,0 +1,318 @@
+% Identification of the complete crane model (cart and swing equations) -- EDIT THIS FILE FREELY.
+%
+% Sections shared with pendulum_identification.tex live in shared/*.tex (\input below); editing one changes
+% both documents. The numbers and tables come from the latest joint analysis of the results folder below:
+% analyze.py joint writes <resultsdir>/system_values.tex (macros \Sys... and the shared \Method...),
+% system_tab_*.tex and method_tab_length.tex on every run and never touches this file. Analysis results live
+% next to the recordings, in <data folder>/results/joint_<time>/report (a new folder per run), and every run also copies this file and
+% shared/ there with \resultsdir set to that folder (compiled with --pdf; a copy edited there is kept). This
+% master copy reads the default run (analyze.py joint on data/runs); point \resultsdir to e.g.
+% ../data/runs/<session>/results/joint_<time>/report for one session.
+% Compile here, e.g.  latexmk -pdf system_identification.tex  (run analyze.py joint first).
+\newcommand{\resultsdir}{../data/runs/results/joint/report}
+
+\documentclass[a4paper,10pt]{article}
+\input{shared/preamble}
+\LoadResults{system_values}
+% what drives the swing equation and what the size selection compares (used by the shared sections)
+\newcommand{\SwingInput}{the acceleration $a=\ddot x$ of the simulated trolley, from the cart equation
+  (Section~\ref{sec:eom})}
+\newcommand{\SelectionMeasure}{mean validation objective $J_e$ (Section~\ref{sec:eval})}
+
+\begin{document}
+\title{Identification of the Complete Crane Model\\[2pt]\large cart and swing equations under the rig's servo}
+\author{}
+\date{\MethodDate}
+\maketitle
+\ResultsNote
+\tableofcontents
+
+% ---------------------------------------------------------------------------------------------
+\section{Overview}
+The swing models of the companion document \emph{Identification of the Swing-Damping Models} take the measured
+trolley acceleration as an input and leave the cart out. Here both equations of motion are identified
+together, driven by what the rig actually commands: the voltage of the servo. The result is a complete
+simulator of the crane under its controller. Given only the reference trajectory of an experiment and its
+initial state, it predicts the trolley position, the swing angle and the voltage. The procedure is
+\begin{enumerate}
+\item cut the recordings into closed-loop records: swing experiments from the release, friction experiments
+  in windows; check the sign of the angle of every session (Section~\ref{sec:data});
+\item calibrate the equivalent pendulum length $l$ and the speed ranges $V$ and $\Omega$ of the laws
+  (Section~\ref{sec:calib});
+\item model the cart (mass, friction with direction and rail-position terms, pendulum reaction) and the swing
+  (damping law) as one system (Section~\ref{sec:eom}), closed by an exact copy of the rig's servo
+  (Section~\ref{sec:servo});
+\item start every model from an equation-error fit, which also gives the actuator delay, and refine it by
+  output error on the closed-loop simulation of all identification records (Sections~\ref{sec:sim}--\ref{sec:proc});
+\item choose the PI--TS size $K$\ifnum\MethodNNlayers=0\else{} and the network size $H$\fi{} on the validation
+  records (Section~\ref{sec:sel});
+\item evaluate every model by closed-loop simulation of all records; the test records are used only here
+  (Section~\ref{sec:eval}).
+\end{enumerate}
+In this run: \SysNrecText.
+
+% ---------------------------------------------------------------------------------------------
+\section{Data}\label{sec:data}
+\input{shared/recordings}
+
+\paragraph{Closed-loop records.} The models are driven by the servo, so a record keeps the logged samples
+(no resampling) together with everything the controller needs at every tick: the references, the feed-forward
+computed from them, whether the servo computes the voltage at this tick (otherwise the logged voltage is
+replayed, Section~\ref{sec:servo}), whether a hold segment is active, and integrator resets. A record ends at the
+first sample at which neither applies or a signal is missing.
+\begin{itemize}
+\item \textbf{Swing experiments} (identification, validation, test) give one record each, prepared as above.
+\item \textbf{Friction experiments} (sweeps, reversals, steps) are cut into windows of \SysWindow~s (a tail
+  shorter than \SysMinWindow~s joins the previous window); windows in which nothing happens (reference speed below
+  5~mm/s, no open-loop segment and angle range below $0.3^\circ$) are skipped, and of the remaining windows one in
+  \SysValEvery{} (the last of every group of \SysValEvery) is a validation window. Their initial state is the measured one at the window start, with Savitzky--Golay
+  velocities.
+\item \textbf{Breakaway ramps} are \SysBreakaway: a friction law without an internal state cannot follow
+  stiction.
+\end{itemize}
+
+\ResultInput{system_tab_experiments}
+
+\paragraph{Angle sign.} A session recorded with the wrong encoder sign would make the pendulum lead the trolley.
+For every session, $\ddot\theta+\frac{g}{l}\sin\theta$ is regressed on $a\cos\theta$ and $\omega$
+(filtered derivatives, samples with $|a\cos\theta|>0.05$~m/s$^2$). By~\eqref{eq:swing} the coefficient of
+$a\cos\theta$ is $-1/l$, so $k\,l\approx-1$ is expected; a session with $k\,l>0.3$ is negated (option
+\texttt{--theta-sign keep} only reports it). \SysThetaSignText
+
+\ResultInput{system_tab_sessions}
+
+% ---------------------------------------------------------------------------------------------
+\section{Calibration of $l$, $V$ and $\Omega$}\label{sec:calib}
+\input{shared/length}
+
+The laws are defined on bounded speed ranges, from the peak filtered speeds of the identification records:
+$V=\lceil 20\cdot1.1\max|v|\rceil/20=\SysV$~m/s for the friction and
+$\Omega=\lceil 10\cdot1.1\max|\omega|\rceil/10=\MethodOmega$~rad/s for the damping.
+
+% ---------------------------------------------------------------------------------------------
+\section{Equations of motion}\label{sec:eom}
+\subsection{Cart}
+Newton's law for the trolley, with the pendulum (mass $m_p$, centre of mass at $l_c$) acting on it, the motor
+force $k_f u$ proportional to the voltage and the friction force $F_f$, is
+$M\ddot x=k_f u-F_f-m_pl_c(\ddot\theta\cos\theta-\omega^2\sin\theta)$ with the total moving mass $M$. Divided by
+$k_f$, every term is in equivalent volts:
+\begin{equation}
+m\,\ddot x=u-F(v,s)+\kappa\big(\omega^2\sin\theta-\dot\omega\cos\theta\big),\qquad v=\dot x,\label{eq:cart}
+\end{equation}
+with $m=M/k_f$ [V\,s$^2$/m], $\kappa=m_pl_c/k_f$ [V\,s$^2$] and $F=F_f/k_f$ [V]. The amplifier gain, the motor
+constant and the drive ratio are not needed separately: only these ratios are identifiable from voltages and
+positions, and only they are needed to simulate the rig. The trolley position $s$ is the measured $x$.
+
+\subsection{Swing}
+\input{shared/swing_laws}
+
+\subsection{Coupled system}
+Inserting $\dot\omega$ from~\eqref{eq:swing} into~\eqref{eq:cart} solves both equations together:
+\begin{equation}
+\ddot x=\frac{u-F(v,s)+\kappa\big(\omega^2\sin\theta+\cos\theta\,(\frac{g}{l}\sin\theta+d(\omega))\big)}
+{m\,(1-r\cos^2\theta)},\qquad \kappa=r\,l\,m,\label{eq:coupled}
+\end{equation}
+and then $\dot\omega$ follows from~\eqref{eq:swing} with $a=\ddot x$. The reaction is parametrised by the ratio
+$r=\kappa/(lm)\in[0,r_{\max})$, $r_{\max}=\SysRmax$, which keeps the denominator positive. The state is
+$(x,v,\theta,\omega)$.
+
+\subsection{Cart friction}
+\begin{equation}
+F(v,s)=\tanh(v/v_s)\,\max\!\big(g(|v|,\operatorname{sgn}v)+\varrho(s),\,0\big),\qquad
+\varrho(s)=\sum_{h=1}^{\SysHarmonics}a_h\cos\frac{2\pi hs}{\lambda}+b_h\sin\frac{2\pi hs}{\lambda}.\label{eq:friction}
+\end{equation}
+The level $g\ge0$ depends on the speed and on the direction of motion; the ripple $\varrho$ is the
+position-dependent part with the period $\lambda=\SysRipplePeriod$~m of the rail (\SysHarmonics{} harmonic(s)).
+The $\tanh$ with the smoothing speed $v_s=v_{s,\min}+(v_{s,\max}-v_{s,\min})\,\sigma(q_v)\in[\SysVsMin,\SysVsMax]$~m/s
+replaces the sign function, so the friction is continuous through zero speed. Because the bracket is clipped at
+zero, $F\,v\ge0$: the friction never adds energy. The level $g$ comes from one of four laws:
+\begin{description}
+\item[Coulomb + viscous] $g=c_\pm+b_\pm|v|$ per direction, $c_\pm=e^{q}$, $b_\pm=e^{q}$; four parameters.
+\item[Stribeck] $g=c_\pm+(s_\pm-c_\pm)\,e^{-(|v|/v_{st})^2}+b_\pm|v|$ with the static level
+  $s_\pm=c_\pm(1+e^{q})\ge c_\pm$ and $v_{st}=0.002+0.098\,\sigma(q)$~m/s shared by both directions; seven
+  parameters.
+\item[PI--TS] $g_\pm(z)=\sum_{j=1}^{K}\mu_j(z)\,\eta_j^\pm$, $z=\min(|v|,V)$, with triangular memberships on knots
+  $0=\xi_1<\dots<\xi_K=V$ shared by both directions and learned as for the damping (softmax gaps, minimum gap
+  \SysFrictionDelta~m/s), $\eta_j^\pm=g_{\min}+(g_{\max}-g_{\min})\,\sigma(q_j^\pm)$, $g_{\min}=\SysGmin$,
+  $g_{\max}=\SysGmax$~V; $3K-2$ parameters ($2K$ for $K=2$).
+\item[Neural net] $g=g_{\min}+(g_{\max}-g_{\min})\,\sigma\big(b_2+\sum_{j=1}^{H}w_{2j}
+  \tanh(w_{1j}z/V+c_{1j}\operatorname{sgn}v+b_{1j})\big)$; $4H+1$ parameters.
+\end{description}
+Each joint model pairs a friction law with the damping law of the same kind: \emph{const} (Coulomb + viscous,
+constant $d$), \emph{parametric} (Stribeck, parametric $d$), \emph{ts\_K$K$} (PI--TS with $K$ rules in both
+equations)\ifnum\MethodNNlayers=0{} (the neural family was not fitted in this run)\else{} and \emph{nn\_H$H$}
+(networks with $H$ units in both)\fi.
+
+\subsection{Angle offsets}
+The hanging angle is not exactly the encoder zero of a session. Each session $q$ has a fitted offset $o_q$: the
+model integrates the physical angle $\theta=\theta_{\mathrm{meas}}-o_q$ (also in the initial state) and reports
+$\theta+o_q$.
+
+\subsection{Parameters}
+A joint model has the parameter vector
+$p=(\ln m,\ q_r,\ q_v,\ a_{1..},\ b_{1..},\ o_{1..},\ p_F,\ p_d)$: $m=e^{q}$ with $q\in[-5,3]$,
+$r=r_{\max}\sigma(q_r)$, the smoothing speed, the ripple coefficients, the session offsets, and the parameters of
+the friction and damping laws, $3+2\cdot\SysHarmonics+\SysNsessions$ common parameters plus those of the two laws.
+
+% ---------------------------------------------------------------------------------------------
+\section{The servo}\label{sec:servo}
+The voltage is not an independent input: in servo segments the rig's controller computes it every tick from the
+measured position. The model contains an exact copy of that discrete controller, so each record is simulated in
+closed loop from the references alone. At tick $k$, with the gains of the recording:
+\begin{align*}
+\hat v_k&=\alpha\,\frac{s_k-s_{k-1}}{\Delta t}+(1-\alpha)\,\hat v_{k-1}, \qquad e_k=s_{\mathrm{ref},k}-s_k,\\
+e^{\mathrm{eff}}_k&=\begin{cases}0,&\text{hold segment and }|e_k|<b\\ e_k-b\operatorname{sgn}e_k,&\text{hold segment}
+\\ e_k,&\text{otherwise}\end{cases}\\
+I_k&=\operatorname{clip}\big(I_{k-1}+k_ie_k\Delta t,\ \pm I_{\max}\big)\quad(\text{frozen inside the deadband, }0\text{ at a reset}),\\
+u_k&=\operatorname{clip}\big(k_pe^{\mathrm{eff}}_k+k_d(v_{\mathrm{ref},k}-\hat v_k)+I_k
+  +u_{\mathrm{ff}}(s_{\mathrm{ref},k},v_{\mathrm{ref},k},a_{\mathrm{ref},k}),\ \pm u_{\max}\big).
+\end{align*}
+The feed-forward $u_{\mathrm{ff}}$ is the rig's (mass, viscous and Coulomb terms per direction and the
+position profile), with the settings stored in the recording. In open-loop segments (voltage steps) the logged
+voltage is replayed. The plant receives the voltage $D$ ticks later and holds it over the sample (zero-order
+hold); $D$ is the actuator delay (Section~\ref{sec:proc}).
+
+Four details of the rig's log matter for an exact copy: a row logs the state \emph{after} its tick, so at a tick
+that completes a segment the controller still ran the previous segment (deadband flag); in an open-loop segment
+the servo brake starts one tick after its reference appears, and that tick outputs 0~V; every new program resets
+the integrator, which is detected from the log (the integrator reconstructed from the logged voltage, $u-P-D-u_{\mathrm{ff}}$,
+equals one increment from zero instead of continuing); and the controller memory at the record start
+($s_{k-1}$, $\hat v_{k-1}$, $I_{k-1}$) is taken from the previous tick. Fed with the \emph{measured} positions,
+the copy reproduces the logged voltage of all servo samples: RMS difference $\SysReplicaRms$~V, maximum
+$\SysReplicaMax$~V over \SysReplicaN{} samples, i.e.\ within the resolution of the log.
+
+% ---------------------------------------------------------------------------------------------
+\section{Closed-loop free-run simulation}\label{sec:sim}
+\input{shared/output_error}
+
+Here the record starts at its first sample, from $(x_0,v_0,\theta_0-o_q,\omega_0)$ and the controller memory of
+Section~\ref{sec:servo}. Every sample has two steps: the servo tick computes $u_k$ from the \emph{simulated}
+position; then~\eqref{eq:coupled} is integrated over the sample with the held voltage $u_{k-D}$ (the first $D$
+voltages come from the log). The states are limited to $|v|\le5$~m/s, $|\omega|\le60$~rad/s and $|x|\le10$~m.
+
+% ---------------------------------------------------------------------------------------------
+\section{Output-error criterion}\label{sec:crit}
+Position, angle and voltage are compared together. With $E$ identification records and the compared samples
+$n\in\mathcal{N}_e$ (one sample in \SysEvery, i.e.\ every \SysEverySeconds~s; $N_e=|\mathcal{N}_e|$),
+\begin{equation}
+J(p)=\frac1E\sum_{e=1}^{E}\frac1{N_e}\sum_{n\in\mathcal{N}_e}\left[\Big(\frac{\hat s_{e,n}-s_{e,n}}{\sigma_s}\Big)^2
++\Big(\frac{\hat\theta_{e,n}-\theta_{e,n}}{\sigma_\theta}\Big)^2
++\chi_{e,n}\Big(\frac{\hat u_{e,n}-u_{e,n}}{\sigma_u}\Big)^2\right]+\lambda\,(R_F+R_d),\label{eq:Jsys}
+\end{equation}
+with $\sigma_s=\SysSigmaS$~mm, $\sigma_\theta=\SysSigmaTh$~rad, $\sigma_u=\SysSigmaU$~V and $\lambda=\MethodLambda$;
+$\chi_{e,n}=1$ where the servo computes the voltage (a replayed voltage carries no information). The voltage
+term is essential: the servo keeps the position on its reference whatever the friction is, so the friction shows
+mainly in the voltage the servo needs. The regularisers are $R_d$ of the damping law (Section~\ref{sec:eom}) and
+\begin{itemize}
+\item PI--TS friction: $R_F=\sum_\pm\sum_{j=1}^{K-1}\dfrac{(\eta^\pm_{j+1}-\eta^\pm_j)^2}{(g_{\max}-g_{\min})^2
+  (\xi_{j+1}-\xi_j)/V}$;
+\item network friction: $R_F=\big(\|w_1\|^2+\|c_1\|^2+\|w_2\|^2\big)/10^2$;
+\item Coulomb + viscous and Stribeck: $R_F=0$.
+\end{itemize}
+
+% ---------------------------------------------------------------------------------------------
+\section{Optimiser}\label{sec:opt}
+\input{shared/optimiser}
+
+% ---------------------------------------------------------------------------------------------
+\section{Fitting procedure}\label{sec:proc}
+\paragraph{Stage 1: equation error.} Without any simulation, the two equations are fitted separately on the
+identification records, using the filtered derivatives (\MethodFilterName) of the measured $s$ and $\theta$ (12 samples at each
+record end are dropped).
+\begin{itemize}
+\item \emph{Actuator delay.} The cart equation~\eqref{eq:cart} with Coulomb + viscous friction, the ripple and
+  $v_s=\SysVsZero$~m/s is linear in its coefficients. It is solved by least squares on the moving samples
+  ($|v|>\SysVminEq$~m/s) for every delay $D\in\{0,1,2,3\}$ (the voltage at sample $k$ is the mean of the held
+  voltages $u_{k-D}$ and $u_{k-D-1}$), and the delay with the smallest residual is kept: $D=\SysDelay$
+  ($\SysDelayMs$~ms). This fit gives $m=\SysMzero$, $\kappa=\SysKappaZero$, Coulomb levels $\SysCzeroPos$/$\SysCzeroNeg$~V
+  and viscous coefficients $\SysBzeroPos$/$\SysBzeroNeg$~V\,s/m.
+\item \emph{Friction laws.} Every friction law is fitted to the cart-equation residual
+  $(m\ddot x+F-\kappa(\omega^2\sin\theta-\dot\omega\cos\theta)-u)/\sigma_u$ by the optimiser (at most
+  \SysIterEq{} iterations), from the least-squares values; the PI--TS laws from the \MethodNpartitions{}
+  partitions of eq.~(24) with $p\in\{\MethodPowers\}$ and $\eta$ on the least-squares line, the networks from
+  \MethodNNstarts{} random starts. The best start of each is kept.
+\item \emph{Damping laws and offsets.} The swing-equation residual
+  $\dot\omega+\frac gl\sin(\theta-o_q)+\frac{\ddot x}{l}\cos(\theta-o_q)+d(\omega)$ gives the session offsets and
+  the constant damping $\hat d=\SysDconst$~1/s first; every other damping law starts from these offsets and
+  $\hat d$ (partitions and random starts as for the friction).
+\end{itemize}
+Stage 1 took \SysStageOneSeconds~s; its residuals are in Table~\ref{tab:sys_stage1}.
+
+\ResultInput{system_tab_stage1}
+
+\paragraph{Stage 2: joint output error.} Every joint model starts from its stage-1 friction law (with $m$,
+$\kappa$ and the ripple of that fit, $v_s=\SysVsZero$~m/s) and its stage-1 damping law (with the offsets), and
+minimises~\eqref{eq:Jsys} by the optimiser with at most \SysIter{} iterations. The fits of all models run in
+parallel worker processes. In this run the whole identification took \SysWallMinutes{} minutes (wall time);
+\SysLimitHits.
+
+% ---------------------------------------------------------------------------------------------
+\section{Model selection}\label{sec:sel}
+\input{shared/selection}
+In this run $K=\MethodSelK$\ifnum\MethodNNlayers=0{} is\else{} and $H=\MethodSelH$ are\fi{} selected.
+
+\ResultInput{system_tab_selection}
+
+% ---------------------------------------------------------------------------------------------
+\section{Evaluation}\label{sec:eval}
+Every model is simulated over every record exactly as in Section~\ref{sec:sim}, but comparing every sample. Per
+record $e$ of $N_e$ samples the measures are the objective without regulariser,
+$J_e=\frac1{N_e}\sum_n[\,(\hat s-s)^2/\sigma_s^2+(\hat\theta-\theta)^2/\sigma_\theta^2+\chi(\hat u-u)^2/\sigma_u^2\,]$,
+and the RMS errors of the angle (degrees), the position (mm) and the voltage (V, servo samples only), averaged
+per split (Table~\ref{tab:sys_models}). The test split is the final, unbiased comparison.
+
+\ResultInput{system_tab_models}
+
+\ResultInput{system_tab_params}
+
+\optionalfigure{\resultsdir/../figures/fig_joint_laws.pdf}{0.98}{Identified cart friction levels $g$ per
+direction and swing damping coefficients $\rho_d$ of the reference models and the selected sizes.}
+
+\optionalfigure{\resultsdir/../figures/fig_joint_objective.pdf}{0.5}{Objective $J_e$ per model, averaged per
+split (circle identification, square validation, triangle test).}
+
+\optionalfigure{\resultsdir/../figures/\SysExampleFigure}{0.98}{\SysExampleCaption}
+
+% ---------------------------------------------------------------------------------------------
+\section{Limitations}
+\begin{itemize}
+\item The friction is static: it depends on the speed, the direction and the position, but has no internal
+  state. Stiction at breakaway and the pre-sliding motion of very small reversals cannot be represented.
+\item $l$ is calibrated beforehand and the reaction $\kappa$ is identified from the cart equation alone; the
+  pendulum mass and inertia are not identified separately.
+\item The servo copy is exact for the controller code of the recordings; a change of the rig's controller needs
+  the same change in the model.
+\end{itemize}
+
+% ---------------------------------------------------------------------------------------------
+\section{Settings}
+\begin{center}\begin{tabular}{lc}\toprule Setting & Value \\ \midrule
+Pendulum length $l$ [m] & $\MethodL$ \\
+$V$ [m/s] / $\Omega$ [rad/s] & $\SysV$ / $\MethodOmega$ \\
+Sampling period $\Delta t$ [s] / RK4 substeps & \MethodDt{} / \MethodSubsteps \\
+Actuator delay $D$ [samples] & \SysDelay \\
+$\sigma_s$ [mm] / $\sigma_\theta$ [rad] / $\sigma_u$ [V] / $\lambda$ & $\SysSigmaS$ / $\SysSigmaTh$ / $\SysSigmaU$ / $\MethodLambda$ \\
+Compared samples & one in \SysEvery \\
+Ripple period [m] / harmonics & $\SysRipplePeriod$ / \SysHarmonics \\
+$v_s$ range [m/s] / start & $[\SysVsMin,\SysVsMax]$ / $\SysVsZero$ \\
+$r_{\max}$ & \SysRmax \\
+$g_{\min}$, $g_{\max}$ [V] & $\SysGmin$, $\SysGmax$ \\
+$d_{\min}$, $d_{\max}$ [1/s] / $\delta$ [rad/s] & $\MethodDmin$, $\MethodDmax$ / $\MethodDelta$ \\
+$K$ values / initial partitions $p$ & \MethodKlist{} / \MethodPowers \\
+\ifnum\MethodNNlayers=0
+Neural family & none \\
+\else
+$H$ values / network starts & \MethodHlist{} / \MethodNNstarts \\
+\fi
+Iteration limits: equation error / output error & \SysIterEq{} / \SysIter \\
+Selection tolerance & \MethodTol \\
+Derivative filter & \MethodFilterSettings \\
+Swing record length [s] / friction window [s] & \MethodMaxSeconds{} / \SysWindow \\
+Random seed & \MethodSeed \\
+\bottomrule\end{tabular}\end{center}
+
+\paragraph{Implementation.} Records, sign check, laws, servo copy, simulation, criterion, stages, selection and
+evaluation: \texttt{crane\_ident/joint.py}; the damping laws and the optimiser: \texttt{model.py}
+(\texttt{fit\_lm}); the values of this document: \texttt{method\_report.py} (\texttt{write\_system\_values}).
+
+\end{document}

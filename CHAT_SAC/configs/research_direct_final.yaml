@@ -1,0 +1,104 @@
+# Direct-training baseline for research_adr_friction.yaml: no adaptation.
+# The learner trains on the FINAL ADR distribution from the first transition:
+#   friction_scale       uniform [0, 1]  (per episode)
+#   input_delay_samples  uniform [1.0, 3.0] (continuous, per episode)
+#   reward               the ADR "centre" reward (upright + cart-centring bonus)
+# Physics, network, optimizer, success rule and seed match the ADR preset, so
+# the two runs compare "curriculum vs. no curriculum" on the same target.
+# One fixed stage: its gate only records progress and best checkpoints;
+# continue_after_complete keeps training after it passes.
+# Preview: python research_schedule.py --config configs/research_direct_final.yaml
+simulator: {file: ps600_plant_model.json}
+sac:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003
+  actor_learning_rate: null
+  critic_learning_rate: null
+  alpha_learning_rate: null
+  lr_schedule: constant
+  lr_plateau_factor: 0.5
+  lr_plateau_patience: 5
+  lr_plateau_cooldown: 2
+  lr_plateau_min_delta: 0.01
+  lr_min_factor: 0.1
+  lr_plateau_grace_evaluations: 2
+  lr_schedule_alpha: false
+  lr_restart_on_stage_change: true
+  actor_scale_mode: bounded_log_std
+  log_std_min: -5.0
+  log_std_max: 2.0
+  policy_update_interval: 1
+  target_update_interval: 1
+  gamma: 0.9994988714245354
+  tau: 0.005
+  alpha_init: 0.2
+  min_alpha: null
+  max_alpha: null
+  fixed_alpha: false
+  target_entropy: auto
+  batch_size: 256
+  replay_capacity: 300000
+  replay_device: same
+  max_grad_norm: 10.0
+training:
+  total_transitions: 100000000
+  num_envs: 64
+  rollout_steps: 8
+  updates_per_batch: 32
+  learning_starts: 50000
+  random_action_hold_steps: 10
+  seed: 7
+  device: cuda
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  save_replay: true
+  best_checkpoint_include_replay: true
+  torch_threads: 1
+curriculum:
+  enabled: false
+staged_curriculum:
+  enabled: false
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_direct_final_100m
+reward:
+  expression: (dt / 0.02) * ((2 - abs(x_dot)*0.8 - 0*abs(u_dot)*0.0003) *  (abs(phi) < 5/180*pi)  -  0*abs(u_dot)*0.0001  + 0.5 * (1 + cos(phi))) - 10 * terminated +  (abs(phi) < 5/180*pi) * ((0.6 - abs(x))*2  -  0*abs(u)*0.01 )*1
+  revision: 0
+schema_version: 1
+learning_schedule:
+  enabled: true
+  continue_after_complete: true
+  defaults:
+    gate:
+      final_success_threshold: 0.9
+      rail_hit_threshold: 0.0
+      consecutive_passes: 3
+      validation_episodes: 50
+      eval_every: 50000
+      min_stage_steps: 100000
+      transition_warmup: 10000
+  stages:
+  - name: Final distribution (friction 0-1, delay 1-3)
+    randomization:
+      friction_scale:
+        uniform:
+        - 0.0
+        - 1.0
+      input_delay_samples:      # continuous delay in control samples
+        uniform:
+        - 1.0
+        - 3.0

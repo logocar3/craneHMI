@@ -1,0 +1,65 @@
+% Shared: the swing equation, the damping-law families, their parametrisation and their regularisers.
+% The including document defines \SwingInput (what drives the swing equation). Used by
+% pendulum_identification.tex and system_identification.tex. EDIT FREELY: both documents change.
+The pendulum obeys the swing equation of the acceleration-driven crane (manuscript eq.~(1)),
+\begin{equation}
+\dot\theta=\omega,\qquad \dot\omega=-\frac{g}{l}\sin\theta-d(\omega)-\frac{a}{l}\cos\theta,
+\qquad d(\omega)=\rho_d(|\omega|)\,\omega,\label{eq:swing}
+\end{equation}
+with $g=9.81$~m/s$^2$, $l=\MethodL$~m and the trolley acceleration $a$: \SwingInput. The models differ only in
+the damping law $d$. The optimiser works on unconstrained parameters; the bounds of the manuscript are built
+into the maps below, with $\sigma(q)=1/(1+e^{-q})$, $d_{\min}=\MethodDmin$ and $d_{\max}=\MethodDmax$~1/s.
+\begin{description}
+\item[Constant] $\rho_d=d_{\min}+(d_{\max}-d_{\min})\,\sigma(q)$; one parameter.
+\item[Parametric] $d(\omega)=\beta_v\omega+\beta_q|\omega|\omega+\beta_c\tanh(\omega/\varepsilon)$ with
+  $\beta_\bullet=e^{q_\bullet}$ ($q_\bullet$ capped at $[-40,8]$) and
+  $\varepsilon=0.005+0.995\,\sigma(q_\varepsilon)$~rad/s; four parameters.
+\item[PI--TS] $\rho_d(z)=\sum_{j=1}^{K}\mu_j(z)\,\eta_j$, $z=\min(|\omega|,\Omega)$,
+  \ifnum\MethodMembership=0
+  triangular memberships on
+  the knots $0=\xi_1<\dots<\xi_K=\Omega$ (eqs.~(10)--(12), (20)--(21)), so $\rho_d$ is the piecewise linear
+  interpolation of the $\eta_j$ and constant beyond $\Omega$.
+  \else
+  normalised Gaussian memberships centred at the knots $0=\xi_1<\dots<\xi_K=\Omega$,
+  \[\mu_j(z)=\frac{\exp\!\big(-(z-\xi_j)^2/(2\sigma_j^2)\big)}{\sum_{k=1}^{K}\exp\!\big(-(z-\xi_k)^2/(2\sigma_k^2)\big)},\]
+  a partition of unity as the triangles of eqs.~(10)--(12), so $\rho_d$ is a smooth convex blend of the $\eta_j$
+  (within $[d_{\min},d_{\max}]$) and constant beyond $\Omega$.
+  \ifnum\MethodMembership=1
+  The widths come from the input range and stay fixed: $\sigma_j=\sigma_0=\Omega/\big((K-1)\,2\sqrt{2\ln2}\big)$,
+  so neighbouring memberships of the uniform grid cross at $1/2$.
+  \else
+  The widths are fitted: $\sigma_j=\sigma_0\,e^{s_j}$ with $s_j=3\tanh(u_j/3)\in(-3,3)$, starting from
+  $\sigma_0=\Omega/\big((K-1)\,2\sqrt{2\ln2}\big)$ (neighbouring memberships of the uniform grid cross at $1/2$);
+  $K$ more parameters.
+  \fi
+  \fi
+  The rule values are
+  $\eta_j=d_{\min}+(d_{\max}-d_{\min})\,\sigma(q_j)$. With learned knots the $K-1$ gaps are
+  $\xi_{j+1}-\xi_j=\delta+(\Omega-(K-1)\delta)\,\mathrm{softmax}(r)_j$ with $r_{K-1}=0$, which keeps the knots
+  ordered and at least $\delta=\MethodDelta$~rad/s apart; $2K-2$ parameters ($K$ with fixed uniform
+  knots)\ifnum\MethodMembership=2{} plus the $K$ widths\fi.
+\item[Neural net] \ifnum\MethodNNlayers=0
+  no neural model was fitted in this run.
+  \else\ifnum\MethodNNlayers=2
+  two hidden tanh layers of $H$ units in the normalised speed $u=\min(|\omega|,\Omega)/\Omega$,
+  \[h_1=\tanh(w_1u+b_1),\qquad h_2=\tanh(W_2h_1+b_2),\qquad
+  \rho_d=d_{\min}+(d_{\max}-d_{\min})\,\sigma\big(b_3+w_3^{\top}h_2\big),\]
+  with $w_1,b_1,b_2,w_3\in\mathbb{R}^H$, $W_2\in\mathbb{R}^{H\times H}$; $H^2+4H+1$ parameters.
+  \else
+  $\rho_d=d_{\min}+(d_{\max}-d_{\min})\,\sigma\big(b_2+\sum_{j=1}^{H}w_{2j}
+  \tanh(w_{1j}u+b_{1j})\big)$, $u=\min(|\omega|,\Omega)/\Omega$ (one hidden layer); $3H+1$ parameters.
+  \fi\fi
+\end{description}
+Every law gives a damping torque that is odd in $\omega$, and every coefficient $\rho_d$ is bounded and
+non-negative, so no damping law can inject energy into the swing.
+
+\paragraph{Regularisers of the damping laws.} The criterion adds $\lambda R$ with $\lambda=\MethodLambda$:
+\begin{itemize}
+\item PI--TS: roughness of the interpolant (eq.~(23)),
+  $R_d=\sum_{j=1}^{K-1}\dfrac{(\eta_{j+1}-\eta_j)^2}{(d_{\max}-d_{\min})^2\,(\xi_{j+1}-\xi_j)/\Omega}$;
+\ifnum\MethodNNlayers=0\else
+\item neural net: weight decay \ifnum\MethodNNlayers=2 $R_d=\big(\|w_1\|^2+\|W_2\|_F^2+\|w_3\|^2\big)/10^2$\else
+  $R_d=\big(\|w_1\|^2+\|w_2\|^2\big)/10^2$\fi{} (the biases are free);
+\fi
+\item constant and parametric laws: $R_d=0$.
+\end{itemize}

@@ -1,0 +1,77 @@
+{
+  "backend": "pokeys",
+  "device": {
+    "connection": "udp",
+    "address": "192.168.88.208",
+    "port": 20055,
+    "serial": 508,
+    "timeout_ms": 20,
+    "retries": 1
+  },
+  "encoders": {
+    "cart_source": "encoder2",
+    "cart_meters_per_count": 4.39453e-05,
+    "cart_sign": 1,
+    "pole_source": "encoder1",
+    "pole_counts_per_rev": 16384,
+    "pole_sign": 1,
+    "pole_zero": "hanging",
+    "fast_encoder_4x": true,
+    "configure_pins_as_inputs": false
+  },
+  "output": {
+    "mode": "none",
+    "pwm_channel": 1,
+    "pwm_frequency_hz": 20000.0,
+    "volts_at_duty_0": -10.0,
+    "volts_at_duty_1": 10.0,
+    "magnitude_full_scale_volts": 10.0,
+    "direction_pin": null,
+    "direction_pin_high_for_negative": true,
+    "enable_pin": null,
+    "enable_active_high": true,
+    "invert": false,
+    "amplifier_voltage_limit": 10.0,
+    "analog_channel": 1,
+    "analog_max_counts": 4095,
+    "volts_at_analog_0": -10.0,
+    "volts_at_analog_max": 10.0,
+    "industrial_enable_output": null
+  },
+  "failsafe": {
+    "enabled": true,
+    "timeout_s": 0.2
+  },
+  "safety": {
+    "soft_x_limit": 0.42,
+    "max_voltage": 10.0,
+    "manual_max_voltage": 3.0,
+    "max_manual_duration_s": 5.0,
+    "max_consecutive_overruns": 5,
+    "max_io_failures": 3,
+    "heartbeat_timeout_s": 1.0,
+    "ramp_down_s": 0.0,
+    "start_requires_rest": true,
+    "rest_sway_deg": 5.0,
+    "rest_speed": 0.05
+  },
+  "loop": {
+    "control_dt": 0.01,
+    "busy_wait_s": 0.0015,
+    "high_priority": true,
+    "telemetry_decimation": 1,
+    "record_max_seconds": 900.0
+  },
+  "simulation": {
+    "plant_model": "configs/ps600_plant_model.json",
+    "friction_scale": 0.5,
+    "initial_x": 0.0,
+    "seed": 0
+  },
+  "network": {
+    "host": "127.0.0.1",
+    "command_port": 47810
+  },
+  "record_dir": "hardware_runs",
+  "schema_version": 1
+}

@@ -1,0 +1,32 @@
+% Shared preamble of the identification documents (pendulum_identification.tex, system_identification.tex).
+% Input after \documentclass. EDIT FREELY: both documents change.
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,graphicx}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parindent}{0pt}\setlength{\parskip}{5pt}
+
+% \LoadResults{values file}: the run's numbers from \resultsdir; without them (no analysis written there yet) the
+% placeholders of shared/placeholders.tex, so the document still compiles and shows "?" with a note on page 1.
+\newif\ifresultsmissing
+% values files written before a macro existed: its value for those runs
+\providecommand{\MethodNNlayers}{1}       % hidden layers of the neural damping law (one before 3 Dec 2026)
+\providecommand{\MethodFilter}{Savitzky--Golay filter (window 21 samples, polynomial order 3)}  % before 3 Dec 2026
+\providecommand{\MethodFilterName}{Savitzky--Golay filter}
+\providecommand{\MethodFilterNameTheta}{Savitzky--Golay filter}
+\providecommand{\MethodFilterNameS}{Savitzky--Golay filter}
+\providecommand{\MethodFilterSettings}{Savitzky--Golay: window 21 samples, order 3}
+\newcommand{\LoadResults}[1]{\InputIfFileExists{\resultsdir/#1.tex}{}{\input{shared/placeholders.tex}}}
+% \ResultInput{table file}: a generated table of the run, or a note if the run has not written it
+\newcommand{\ResultInput}[1]{\InputIfFileExists{\resultsdir/#1.tex}{}%
+  {\par\emph{(Table \texttt{\detokenize{#1}} not found in the results folder: run the analysis first.)}\par}}
+% the note on page 1 when the numbers are missing
+\newcommand{\ResultsNote}{\ifresultsmissing\par\noindent\fbox{\parbox{0.97\linewidth}{\raggedright\textbf{No analysis results
+  in} \texttt{\expandafter\detokenize\expandafter{\resultsdir}}: the numbers below show as ``?''. Set
+  \texttt{\string\resultsdir} at the top of this file to the \texttt{report} folder of a run (e.g.\
+  \texttt{../data/runs/results/lab\_fix\_20261203\_153012/report}), or open the copy of this document that the run compiled in that
+  folder.}}\par\fi}
+
+% \optionalfigure{file}{width as a fraction of the line}{caption}: the figure if the analysis has produced it
+\newcommand{\optionalfigure}[3]{%
+  \IfFileExists{#1}{\begin{figure}[!htbp]\centering\includegraphics[width=#2\linewidth]{#1}\caption{#3}\end{figure}}%
+  {\par\emph{(Figure \texttt{\detokenize{#1}} not found: run the analysis first.)}\par}}

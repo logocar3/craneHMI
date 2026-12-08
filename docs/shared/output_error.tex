@@ -1,0 +1,10 @@
+% Shared: the output-error (free-run simulation) principle.
+% Used by pendulum_identification.tex and system_identification.tex. EDIT FREELY: both documents change.
+A model is judged by what it predicts on its own. For a parameter vector $p$ the model is integrated over every
+record with the classical fourth-order Runge--Kutta method, \MethodSubsteps{} substeps per sample
+($h=\MethodStep$~s). The simulation starts once, at the beginning of the record, from the record's initial state,
+and never uses the measured outputs afterwards, so errors accumulate over the whole record (output-error or
+simulation setting, not one-step prediction). The states are limited after every sample, and a trial parameter
+vector whose simulation diverges gets a large constant output, so the optimiser rejects it. All records and all
+parameter vectors needed in one optimiser iteration (the finite-difference perturbations and the trial steps)
+are simulated together as one vectorised batch.

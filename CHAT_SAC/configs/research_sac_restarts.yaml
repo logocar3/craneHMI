@@ -1,0 +1,199 @@
+# SAC with independent actor/critic widths and prioritized simulator-state restarts.
+# Derived from research_adr_friction.yaml (left unchanged); physics, reward, ADR
+# friction curriculum, delays and success rules are identical to that preset.
+# Changes: actor [64, 64] @ 1e-4, critics [256, 256] @ 3e-4, state_restarts enabled
+# with priority_exponent 2.0. Restarts change only the training start distribution;
+# every evaluation, ADR gate and best-policy selection uses ordinary starts.
+# Experimental settings, not a proven improvement. Guides: docs/NETWORK_ARCHITECTURES.md,
+# docs/STATE_RESTARTS.md, docs/GUI_NETWORK_RESTARTS.md.
+# Adaptive episode randomization: experimental settings, not a proven tuned policy.
+# Keep the calibrated 2.25 N/V, 500 Hz physics, existing rail and clearance values.
+# Only friction is adapted here. Every property under adaptive.fixed can be authored
+# using the same simulator/environment/reward/randomization sections as fixed stages.
+# Physical best selection uses a separate fixed full-allowed-range benchmark.
+# Constant LR is the baseline while ADR changes difficulty; SAC still adapts entropy.
+# Optional plateau LR monitors fixed-target benchmark success (fraction), which
+# can stay zero during early ADR learning; enable it deliberately, not by default.
+# Preview: python research_schedule.py --config configs/research_adr_friction.yaml
+simulator:
+  cart_mass: 4.0
+  pole_mass: 0.36
+  com_length: 0.451
+  pole_length: 0.5
+  pole_inertia: 0.08433
+  gravity: 9.81
+  cart_viscous: 10.0
+  cart_coulomb: 3.15
+  cart_static: 3.25
+  pole_viscous: 0.00145
+  pole_coulomb: 0.0
+  cart_smooth_speed: 0.02
+  pole_smooth_speed: 0.05
+  friction_mode: stiction
+  cart_positive_scale: 1.0
+  cart_negative_scale: 1.02
+  age_years: 0.0
+  cart_coulomb_multiplier_20y: 2.5
+  cart_viscous_multiplier_20y: 2.0
+  pole_friction_multiplier_20y: 2.0
+  force_limit: 42.5
+  force_per_volt: 2.25
+  position_limit: 0.5
+  control_dt: 0.01
+  integration_substeps: 4
+  input_delay_samples: 0
+  input_delay_range: null
+  x_quantum: 4.39453125e-05
+  angle_bins: 16384
+  x_noise_std: 0.0
+  angle_noise_std: 0.0
+environment:
+  history_length: 8
+  history_stride: 4
+  recent_action_steps: 4
+  episode_seconds: 10.0
+  success_angle_deg: 10.0
+  success_cart_position: null
+  success_hold_seconds: 2.0
+  operating_clearance: 0
+sac:
+  hidden_sizes:
+  - 128
+  - 128
+  actor_hidden_sizes:
+  - 64
+  - 64
+  critic_hidden_sizes:
+  - 256
+  - 256
+  learning_rate: 0.0003
+  actor_learning_rate: 0.0001
+  critic_learning_rate: 0.0003
+  alpha_learning_rate: null
+  lr_schedule: constant
+  lr_plateau_factor: 0.5
+  lr_plateau_patience: 5
+  lr_plateau_cooldown: 2
+  lr_plateau_min_delta: 0.01
+  lr_min_factor: 0.1
+  lr_plateau_grace_evaluations: 2
+  lr_schedule_alpha: false
+  lr_restart_on_stage_change: true
+  actor_scale_mode: bounded_log_std
+  log_std_min: -5.0
+  log_std_max: 2.0
+  policy_update_interval: 1
+  target_update_interval: 1
+  gamma: 0.9994988714245354
+  tau: 0.005
+  alpha_init: 0.2
+  min_alpha: null
+  max_alpha: null
+  fixed_alpha: false
+  target_entropy: auto
+  batch_size: 256
+  replay_capacity: 300000
+  replay_device: same
+  max_grad_norm: 10.0
+training:
+  total_transitions: 100000000
+  num_envs: 64
+  rollout_steps: 8
+  updates_per_batch: 32
+  learning_starts: 50000
+  random_action_hold_steps: 10
+  seed: 7
+  device: cuda
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  save_replay: true
+  best_checkpoint_include_replay: true
+  torch_threads: 1
+curriculum:
+  enabled: false
+staged_curriculum:
+  enabled: false
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_sac_restarts_100m
+reward:
+  expression: (dt / 0.02) * (0.5 * (1 + cos(phi))) - 10 * terminated
+  revision: 0
+schema_version: 1
+learning_schedule:
+  enabled: true
+  mode: adaptive
+  adaptive:
+    enabled: true
+    update_ranges: true
+    parameter_update_policy: one_at_a_time
+    parameters:
+      friction_scale:
+        distribution: uniform
+        initial_range:
+        - 0.0
+        - 0.0
+        allowed_range:
+        - 0.0
+        - 1.0
+        movable_boundary: upper
+        increase_step: 0.01
+        decrease_step: 0.005
+        integer: false
+    fixed: {}
+    evaluation:
+      every_transitions: 50000
+      distribution_episodes: 50
+      frontier_episodes: 50
+      seed: 1000000
+      benchmark_episodes: 20
+      benchmark_seed: 2000000
+      deterministic_actor: true
+      success_threshold_high: 0.9
+      success_threshold_low: 0.6
+      passes_to_increase: 3
+      failures_to_decrease: 2
+      cooldown_evaluations: 2
+      min_transitions_after_change: 50000
+      max_rail_hit_rate_to_increase: 0.0
+      max_rail_hit_rate_emergency: 0.1
+    on_failure:
+      contract_range: true
+      rollback_actor: false
+    after_targets_reached:
+      keep_training: true
+      freeze_ranges: true
+    logging:
+      record_every_update: true
+      plot_frontier_and_distribution: true
+state_restarts:
+  enabled: true
+  probability: 0.25
+  capacity: 2048
+  capture_every_transitions: 5000
+  max_candidates_per_capture: 16
+  warmup_transitions: 10000
+  min_remaining_seconds: 2.0
+  extra_clearance: 0.02
+  cell_widths: [0.05, 0.5, 0.2617993877991494, 1.0]
+  quality_weights: [1.0, 0.25, 0.1, 0.1]
+  position_scale: 0.2
+  velocity_scale: 1.0
+  angular_velocity_scale: 3.0
+  min_quality: 0.15
+  priority_exponent: 2.0
+  visit_penalty: 0.5
+  uniform_fraction: 0.2
+  seed: 1337

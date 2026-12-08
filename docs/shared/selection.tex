@@ -1,0 +1,7 @@
+% Shared: the size-selection rule. The including document defines \SelectionMeasure (what is compared).
+% Used by pendulum_identification.tex and system_identification.tex. EDIT FREELY: both documents change.
+The size of the PI--TS model is the smallest $K\in\{\MethodKlist\}$ whose \SelectionMeasure{} is within
+\MethodTolPercent\,\% of the smallest one (the rule of the manuscript)\ifnum\MethodNNlayers=0. No neural model
+was fitted in this run.\else; the network size
+$H\in\{\MethodHlist\}$ is chosen by the same rule.\fi{} A larger model is therefore taken only if it is clearly
+better on data it was not fitted to. The test records play no part in either choice.

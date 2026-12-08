@@ -1,0 +1,203 @@
+# Editable example: delay and measurement noise are present in the FIRST stage.
+# The noise/force values are example experiment choices, not identified hardware parameters.
+# Each stage uses global settings + defaults + its own overrides; never the previous stage.
+# Repeating a setting is intentional where a later stage needs to keep it.
+# Randomization bounds are sampled independently per episode (integers include both endpoints).
+# At 500 Hz, 1-3 delay samples mean 2-6 ms. x_noise_std is metres; angle_noise_std is radians.
+# force_limit / force_per_volt is the available command-voltage limit.
+# Preview: python research_schedule.py --config configs/research_schedule_custom.yaml
+simulator:
+  cart_mass: 4.0
+  pole_mass: 0.36
+  com_length: 0.451
+  pole_length: 0.5
+  pole_inertia: 0.08433
+  gravity: 9.81
+  cart_viscous: 10.0
+  cart_coulomb: 3.15
+  cart_static: 3.25
+  pole_viscous: 0.00145
+  pole_coulomb: 0.0
+  cart_smooth_speed: 0.02
+  pole_smooth_speed: 0.05
+  friction_mode: stiction
+  cart_positive_scale: 1.0
+  cart_negative_scale: 1.02
+  age_years: 0.0
+  cart_coulomb_multiplier_20y: 2.5
+  cart_viscous_multiplier_20y: 2.0
+  pole_friction_multiplier_20y: 2.0
+  force_limit: 42.5
+  force_per_volt: 2.25
+  position_limit: 0.6
+  control_dt: 0.01
+  integration_substeps: 4
+  input_delay_samples: 0
+  input_delay_range: null
+  x_quantum: 4.39453125e-05
+  angle_bins: 16384
+  x_noise_std: 0.0
+  angle_noise_std: 0.0
+environment:
+  history_length: 8
+  history_stride: 2
+  recent_action_steps: 5
+  episode_seconds: 20.0
+  success_angle_deg: 10.0
+  success_cart_position: null
+  success_hold_seconds: 2.0
+  operating_clearance: 0.0
+sac:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003
+  actor_learning_rate: null
+  critic_learning_rate: null
+  alpha_learning_rate: null
+  lr_schedule: plateau
+  lr_plateau_factor: 0.5
+  lr_plateau_patience: 5
+  lr_plateau_cooldown: 2
+  lr_plateau_min_delta: 1.0
+  lr_min_factor: 0.1
+  lr_plateau_grace_evaluations: 2
+  lr_schedule_alpha: false
+  lr_restart_on_stage_change: true
+  actor_scale_mode: bounded_log_std
+  log_std_min: -5.0
+  log_std_max: 2.0
+  policy_update_interval: 1
+  target_update_interval: 1
+  gamma: 0.9995
+  tau: 0.005
+  alpha_init: 0.2
+  min_alpha: null
+  max_alpha: null
+  fixed_alpha: false
+  target_entropy: auto
+  batch_size: 256
+  replay_capacity: 4000000
+  replay_device: same
+  max_grad_norm: 20.0
+training:
+  total_transitions: 100000000
+  num_envs: 64
+  rollout_steps: 8
+  updates_per_batch: 32
+  learning_starts: 50000
+  random_action_hold_steps: 10
+  seed: 7
+  device: cuda
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  save_replay: true
+  best_checkpoint_include_replay: true
+  torch_threads: 1
+curriculum:
+  enabled: false
+staged_curriculum:
+  enabled: false
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_custom_delay_noise_force
+reward:
+  # expression: ( (sqrt(dt+1)-1) / 0.02) * ((0.32 * (pi - abs(phi))) +  (5 * (abs(phi) < 20/180*pi))  - abs(x) * (abs(phi) < 20/180*pi) - u**2 * 0.0001 * ((1 + cos(phi)) / 2)**4) - 1000 * terminated
+  expression: (dt / 0.02) * (    0.5 * ((1 + cos(phi)) / 2)    - 0.04 * ((1 + cos(phi)) / 2)**2 * (x / 0.6)**2    - 0.01 * (x / 0.6)**4    - 0.002 * action**2) - 10 * terminated
+  revision: 0
+schema_version: 1
+learning_schedule:
+  enabled: true
+  continue_after_complete: true
+  defaults:
+    simulator:
+      input_delay_range: null
+      x_noise_std: 0.0001
+      angle_noise_std: 0.001
+    randomization:
+      input_delay_samples:
+        integer:
+        - 2
+        - 2
+      friction_scale:
+        uniform:
+        - 0.0
+        - 0.0
+    gate:
+      final_success_threshold: 0.9
+      rail_hit_threshold: 0.0
+      consecutive_passes: 3
+      validation_episodes: 20
+      eval_every: 50000
+      min_stage_steps: 100000
+      transition_warmup: 10000
+  stages:
+  - name: Start with delay and sensor noise
+  - name: Introduce friction
+    randomization:
+      friction_scale:
+        uniform:
+        - 0.1
+        - 0.3
+  - name: Larger friction and noise
+    simulator:
+      x_noise_std: 0.0003
+      angle_noise_std: 0.003
+    randomization:
+      friction_scale:
+        uniform:
+        - 0.3
+        - 1.0
+  - name: Less force with existing uncertainty
+    simulator:
+      force_limit: 18.0
+      x_noise_std: 0.0003
+      angle_noise_std: 0.003
+    randomization:
+      friction_scale:
+        uniform:
+        - 0.3
+        - 1.0
+  - name: Random force and position noise
+    simulator:
+      x_noise_std: 0.0003
+      angle_noise_std: 0.003
+    randomization:
+      friction_scale:
+        uniform:
+        - 0.3
+        - 1.0
+      force_limit:
+        uniform:
+        - 16.0
+        - 22.5
+      x_noise_std:
+        uniform:
+        - 0.0001
+        - 0.0005
+  - name: Gentle input and edge costs
+    simulator:
+      force_limit: 18.0
+      x_noise_std: 0.0003
+      angle_noise_std: 0.003
+    randomization:
+      friction_scale:
+        uniform:
+        - 0.3
+        - 1.0
+    reward:
+      expression: ( (sqrt(dt+1)-1) / 0.02) * ((0.32 * (pi - abs(phi))) *(abs(phi) > 20/90*pi)  +  (0.5 * (abs(phi) < 20/90*pi) * (1 + cos(phi)))) - 10 * terminated - 0.0001 * u**2 + (abs(phi) < 20/90*pi) * 0.4 + 2*(-0.05 * abs(x**2)  - 0.01 * abs(x)) * (abs(phi) < 20/90*pi) - 0.001 * deriv2(x, 5) - 0.001 * deriv2(x, 4)
+    gate:
+      min_stage_steps: 200000

@@ -1,0 +1,354 @@
+# TQC starting preset for v4.0; no convergence claim.
+# Simulator, reward and 20 learning stages match research_schedule.yaml.
+# Each stage composes global settings -> defaults -> this stage.
+# Preview: python research_schedule.py --config configs/research_tqc.yaml
+# CUDA is explicit; use --device cpu or --device auto when launching if needed.
+# Two critics x 25 quantiles; pool the target quantiles and drop the largest 4.
+# num_critics and num_quantiles are start-only architecture settings.
+algorithm: tqc
+simulator:
+  cart_mass: 4.0
+  pole_mass: 0.36
+  com_length: 0.451
+  pole_length: 0.5
+  pole_inertia: 0.08433
+  gravity: 9.81
+  cart_viscous: 10.0
+  cart_coulomb: 3.15
+  cart_static: 3.25
+  pole_viscous: 0.00145
+  pole_coulomb: 0.0
+  cart_smooth_speed: 0.02
+  pole_smooth_speed: 0.05
+  friction_mode: stiction
+  cart_positive_scale: 1.0
+  cart_negative_scale: 1.02
+  age_years: 0.0
+  cart_coulomb_multiplier_20y: 2.5
+  cart_viscous_multiplier_20y: 2.0
+  pole_friction_multiplier_20y: 2.0
+  force_limit: 22.5
+  force_per_volt: 2.25
+  position_limit: 0.5
+  control_dt: 0.002
+  integration_substeps: 4
+  input_delay_samples: 0
+  input_delay_range: null
+  x_quantum: 4.39453125e-05
+  angle_bins: 16384
+  x_noise_std: 0.0
+  angle_noise_std: 0.0
+environment:
+  history_length: 16
+  history_stride: 10
+  recent_action_steps: 3
+  episode_seconds: 12.0
+  success_angle_deg: 10.0
+  success_cart_position: null
+  success_hold_seconds: 2.0
+  operating_clearance: 0.2
+tqc:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003
+  actor_learning_rate: null
+  critic_learning_rate: null
+  alpha_learning_rate: null
+  lr_schedule: plateau
+  lr_plateau_factor: 0.5
+  lr_plateau_patience: 5
+  lr_plateau_cooldown: 2
+  lr_plateau_min_delta: 1.0
+  lr_min_factor: 0.1
+  lr_plateau_grace_evaluations: 2
+  lr_schedule_alpha: false
+  lr_restart_on_stage_change: true
+  actor_scale_mode: bounded_log_std
+  log_std_min: -5.0
+  log_std_max: 2.0
+  policy_update_interval: 1
+  target_update_interval: 1
+  gamma: 0.9994988714245354
+  tau: 0.005
+  alpha_init: 0.2
+  min_alpha: null
+  max_alpha: null
+  fixed_alpha: false
+  target_entropy: auto
+  batch_size: 256
+  replay_capacity: 300000
+  replay_device: same
+  max_grad_norm: 10.0
+  num_critics: 2
+  num_quantiles: 25
+  top_quantiles_to_drop_per_net: 2
+  quantile_huber_kappa: 1.0
+training:
+  total_transitions: 100000000
+  num_envs: 64
+  rollout_steps: 8
+  updates_per_batch: 32
+  learning_starts: 50000
+  random_action_hold_steps: 10
+  seed: 7
+  device: cuda
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  save_replay: true
+  best_checkpoint_include_replay: true
+  torch_threads: 1
+curriculum:
+  enabled: false
+staged_curriculum:
+  enabled: false
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_TQC_explicit_schedule_100m
+reward:
+  expression: (dt / 0.02) * (0.5 * (1 + cos(phi))) - 10 * terminated
+  revision: 0
+schema_version: 1
+learning_schedule:
+  enabled: true
+  continue_after_complete: true
+  defaults:
+    gate:
+      final_success_threshold: 0.9
+      rail_hit_threshold: 0.0
+      consecutive_passes: 3
+      validation_episodes: 20
+      eval_every: 50000
+      min_stage_steps: 100000
+      transition_warmup: 10000
+    randomization:
+      friction_scale:
+        uniform:
+        - 0.0
+        - 0.0
+      input_delay_samples:
+        integer:
+        - 0
+        - 0
+  stages:
+  - name: Swing-up without friction or delay
+  - name: Delay 0-1 samples
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 1
+  - name: Delay 0-2 samples
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 2
+  - name: Delay 1-3 samples
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+  - name: Friction 0.05-0.1 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.05
+        - 0.1
+  - name: Friction 0.1-0.2 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.1
+        - 0.2
+  - name: Friction 0.175-0.35 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.175
+        - 0.35
+  - name: Friction 0.25-0.5 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.25
+        - 0.5
+  - name: Friction 0.35-0.7 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.35
+        - 0.7
+  - name: Friction 0.5-1 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+  - name: Edge and input costs 10%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.001 * action**2 - 0.01 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 20%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.002 * action**2 - 0.02 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 30%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.003 * action**2 - 0.03 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 40%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.004 * action**2 - 0.04 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 50%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.005 * action**2 - 0.05 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 60%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.006 * action**2 - 0.06 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 70%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.007 * action**2 - 0.07 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 80%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.008 * action**2 - 0.08 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 90%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.009 * action**2 - 0.09 *
+        clip((abs(x) - 0.2) / 0.1, 0, 1)**2) - 10 * terminated
+  - name: Edge and input costs 100%
+    randomization:
+      input_delay_samples:
+        integer:
+        - 1
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+    reward:
+      expression: (dt / 0.02) * (0.5 * (1 + cos(phi)) - 0.01 * action**2 - 0.1 * clip((abs(x)
+        - 0.2) / 0.1, 0, 1)**2) - 10 * terminated

@@ -1,0 +1,54 @@
+# A separate SEARCH specification; pass your usual learner YAML with --config.
+# Default worst case: 12 candidates x 3 training seeds x 10M steps = 360M,
+# plus one fresh 10M-step confirmation training. Pruning can reduce this.
+# The GUI / --preview shows the full cost before launch. Nothing starts here.
+schema_version: 1
+study_name: ps600_sac_tpe
+max_trials: 12                 # TOTAL candidates, including earlier resumed trials
+sampler_seed: 42
+startup_trials: 6              # Initial observations before TPE adaptation
+include_baseline: true         # Candidate 0 uses your configured optimizer values
+
+# Cumulative TRANSITIONS PER TRAINING SEED, not extra steps at each rung.
+# At 500 Hz with vector environments, these are aggregate transitions across
+# those environments. They are rounded up to a complete vector tick.
+# Do not prune before a fair chance to learn swing-up: raise these for a
+# difficult task. All candidates face the same fixed benchmark at each rung.
+resource_steps: [1000000, 3000000, 10000000]
+training_seeds: [7, 10007, 20007]   # Same independent repetitions for each candidate
+tuning_seeds: [3000000, 3000001, 3000002, 3000003, 3000004, 3000005, 3000006, 3000007,
+               3000008, 3000009, 3000010, 3000011, 3000012, 3000013, 3000014, 3000015,
+               3000016, 3000017, 3000018, 3000019]
+
+# Only the selected candidate is confirmed, AFTER selection is locked.
+# Empty confirmation_training_seeds: reuse its trained actors on NEW episodes.
+# Nonempty (recommended): also retrain from scratch with unseen training seeds.
+confirmation_training_seeds: [40007]
+confirmation_seeds: [4000000, 4000001, 4000002, 4000003, 4000004, 4000005, 4000006, 4000007,
+                     4000008, 4000009, 4000010, 4000011, 4000012, 4000013, 4000014, 4000015,
+                     4000016, 4000017, 4000018, 4000019]
+confirmation_record_episodes: 2
+evaluation_device: cpu
+
+# Median is conservative for this sequential single-GPU workflow. `none`
+# is useful when learning is delayed and intermediate scores are misleading.
+pruner: median
+prune_startup_trials: 4         # Never prune before four completed candidates
+prune_warmup_rungs: 1           # Protect the first rung of every candidate
+prune_min_trials: 3             # At least three comparable reference results
+
+# `optimizer` means the algorithm selected in the learner YAML. Each numeric
+# search can use kind: float/int + low/high + optional log/step; categorical
+# uses an explicit choices list. Physical task and reward stay fixed.
+space:
+  optimizer.actor_learning_rate: {kind: float, low: 1e-5, high: 1e-3, log: true}
+  optimizer.critic_learning_rate: {kind: float, low: 1e-5, high: 1e-3, log: true}
+  optimizer.alpha_learning_rate: {kind: float, low: 1e-5, high: 1e-3, log: true}
+  optimizer.tau: {kind: float, low: 0.002, high: 0.02, log: true}
+  optimizer.batch_size: {kind: categorical, choices: [256, 512, 1024]}
+  training.updates_per_batch: {kind: categorical, choices: [8, 16, 32]}
+  # Optional: use seconds instead of accidentally importing a 50-Hz gamma
+  # into this 500-Hz task. gamma = exp(-control_dt / discount_horizon_seconds).
+  # optimizer.discount_horizon_seconds: {kind: float, low: 1.0, high: 8.0, log: true}
+  # Optional online plateau controller parameters can themselves be searched.
+  # optimizer.lr_schedule: {kind: categorical, choices: [constant, plateau]}

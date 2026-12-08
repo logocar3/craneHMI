@@ -1,0 +1,161 @@
+# Tracking with D3PO: one preference-conditioned policy for every trade-off of eight objectives,
+# with reaching the goal first.
+# Fixed plant (no friction / delay / spatial-friction randomization). Randomized per episode:
+# start position (reference_start_range), reference (reference_range) and the pole sway limit
+# input1 (reward_inputs, 2-5 deg; the pole starts inside half of it).
+#
+# Goal first:
+#   * preference_floor: in every training episode the goal objectives (x, x_dot, phi, phi_dot,
+#     time) keep at least 60 % of the weight; effort and smoothness trade off in the rest.
+#   * learning_schedule: the success tolerances start loose, so the goal is reached (and learned)
+#     early, and tighten stage by stage to the final ones; a stage advances when the evaluated
+#     policy reaches the reference in 80 % of the validation episodes, twice in a row.
+#   * The threshold objectives use the stage's own success checks (in_x, in_v, in_sway,
+#     in_phi_dot), so they tighten with the stage automatically.
+#
+# Objectives (costs per second; the move ends when the reference is reached):
+#   x                 distance to the reference while outside the position tolerance, per 10 cm.
+#   x_dot, phi,       within 5 cm of the reference: 0 when the threshold holds, otherwise rising with
+#   phi_dot           |x_dot| (to 0.1 m/s), |sway| (to 5 deg), |phi_dot| (to 2 rad/s); farther away
+#                     the full 1, so "never arrive" is the worst case. phi also holds the per-episode
+#                     limit: -2 each time |sway| leaves input1.
+#   effort            least |u|: |u| / voltage_limit.
+#   time              least time: 1 per second until success.
+#   input_smoothness  no fluctuation of the command: |du/dt| / voltage_limit.
+#   output_smoothness no fluctuation of the outputs: |x_ddot| + 0.2 |phi_ddot| (over 3 samples).
+# A rail contact charges the goal objectives for the rest of the episode, so a crash never ends
+# their costs early. reward.expression is the plain sum of the objectives (what evaluation reports).
+algorithm: d3po
+simulator:
+  file: ps600_plant_model.json
+  spatial_friction:
+    enabled: false
+environment:
+  history_length: 12
+  history_stride: 3
+  recent_action_steps: 12
+  episode_seconds: 10.0
+  operating_clearance: 0.0
+  task: tracking
+  reference_range: 0.3
+  reference_start_range: 0.3
+  reference_position_tolerance: 0.003
+  reference_velocity_tolerance: 0.01
+  reference_angle_tolerance_deg: 1.0
+  reference_angular_velocity_tolerance: 0.6
+  reference_hold_seconds: 0.3
+  reference_success_targets: 1
+  reference_end_on_reach: true
+  # input1: per-episode pole sway limit in degrees (observed by the policy).
+  reward_inputs:
+  - - 2.0
+    - 5.0
+  start_sway_input: 1
+d3po:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003       # 1e-3 destabilized an earlier run (saturated, then nonfinite)
+  lr_schedule: constant
+  actor_scale_mode: bounded_log_std
+  log_std_min: -2.3           # exploration floor, std >= 0.1 (about 1 V, under the cart's static
+                              # friction): effort/smoothness cannot remove all exploration, yet the cart
+                              # can still settle; evaluated and exported policies use the noise-free action
+  log_std_max: 2.0
+  gamma: 0.995                # 100 Hz: about a 2 s horizon
+  gae_lambda: 0.95
+  batch_size: 1024            # minibatch
+  rollout_steps: 128          # per environment (1.28 s) -> 16 384 samples per update
+  epochs: 10
+  clip_epsilon: 0.2
+  value_clip: null
+  value_coefficient: 0.5
+  entropy_coefficient: 0.0
+  normalize_advantage: true   # per objective, before the preference weights them
+  advantage_scale: return     # divide by each objective's return spread (constant objectives add no noise)
+  target_kl: 0.03
+  max_grad_norm: 0.5
+  diversity_coefficient: 0.01
+  diversity_scale: 1.0
+  preference_noise: 0.05
+  preference_concentration: 0.5
+  # x, x_dot, phi, phi_dot, effort, time, input_smoothness, output_smoothness
+  preference_floor: [0.2, 0.1, 0.1, 0.1, 0.0, 0.1, 0.0, 0.0]       # goal objectives >= 60 %
+  evaluation_preference: [0.25, 0.15, 0.15, 0.15, 0.05, 0.15, 0.05, 0.05]
+training:
+  total_transitions: 100000000
+  num_envs: 128
+  rollout_steps: 8
+  seed: 10
+  device: cpu
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  torch_threads: 1
+curriculum:
+  enabled: false
+learning_schedule:
+  enabled: true
+  continue_after_complete: true
+  defaults:
+    gate:
+      final_success_threshold: 0.8
+      rail_hit_threshold: 0.1
+      consecutive_passes: 2
+      validation_episodes: 20
+      eval_every: 250000
+      min_stage_steps: 500000
+      transition_warmup: 0
+  stages:
+  - name: Loose tolerances
+    environment:
+      reference_position_tolerance: 0.02
+      reference_velocity_tolerance: 0.05
+      reference_angle_tolerance_deg: 3.0
+      reference_angular_velocity_tolerance: 1.0
+      reference_hold_seconds: 0.2
+  - name: Medium tolerances
+    environment:
+      reference_position_tolerance: 0.008
+      reference_velocity_tolerance: 0.02
+      reference_angle_tolerance_deg: 2.0
+      reference_angular_velocity_tolerance: 0.8
+      reference_hold_seconds: 0.25
+  - name: Final tolerances
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_tracking_d3po
+reward:
+  revision: 0
+  objectives:
+  - name: x
+    expression: -(1 - in_x)*abs(x - x_ref)/0.1*dt - terminated*(10 - t)*abs(x - x_ref)/0.1
+  - name: x_dot
+    expression: -(1 - clip(1 - abs(x - x_ref)/0.05, 0, 1)*maximum(in_v, 1 - minimum(abs(x_dot)/0.1, 1)))*dt
+      - terminated*(10 - t)
+  - name: phi
+    expression: -(1 - clip(1 - abs(x - x_ref)/0.05, 0, 1)*maximum(in_sway, 1 - minimum(abs(sway)/(5*pi/180), 1)))*dt
+      - terminated*(10 - t) - 2*where(abs(sway) > input1*pi/180, 1, 0)*where(-cos(phi_prev) >= cos(input1*pi/180), 1, 0)
+  - name: phi_dot
+    expression: -(1 - clip(1 - abs(x - x_ref)/0.05, 0, 1)*maximum(in_phi_dot, 1 - minimum(abs(deriv(phi, 3))/2, 1)))*dt
+      - terminated*(10 - t)
+  - name: effort
+    expression: -abs(u)/voltage_limit*dt
+  - name: time
+    expression: -dt - terminated*(10 - t)
+  - name: input_smoothness
+    expression: -abs(u_dot)/voltage_limit*dt
+  - name: output_smoothness
+    expression: -(abs(deriv2(x, 3)) + 0.2*abs(deriv2(phi, 3)))*dt
+schema_version: 1

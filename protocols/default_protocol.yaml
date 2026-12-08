@@ -1,0 +1,107 @@
+# Laboratory gantry-crane identification campaign (PS600 cart-pole rig, pole hanging).
+#
+# Groups:
+#   friction  - cart friction maps (direction- and position-dependent); docs/EXPERIMENTS.md, Part A
+#   damping   - swing experiments of the manuscript (Table II) extended as proposed in
+#               docs/GANTRY_CRANE.docx: free decays at 5/10/20/30 deg, multisines at several
+#               amplitudes, independent validation/test excitations, repetitions.
+# split: id / val / test are used by the identification exactly as in the manuscript;
+#        "friction" records feed the friction analysis only.
+# initial_angle: "rest" (pole hanging still) or degrees (operator sets and releases the pole).
+# end.max_s: friction programs run several minutes (FR_SWEEP ~ 4 min), hence 900 s there.
+# start: "center" | {fraction: 0..1} | absolute rail coordinate s [m] (0 = left end stop).
+# Multisine amplitudes keep the manuscript ratios (a1-a3); "level" scales the largest admissible
+# amplitude (rail travel, speed, acceleration and a predicted swing <= swing_limit_deg).
+
+name: PI-TS unknown-damping identification, laboratory rig
+defaults:
+  repeats: 3
+  start: center
+  initial_angle: rest
+  end: {amp_deg: 0.5, min_s: 10.0, max_s: 90.0, settle_s: 6.0, tail_s: 25.0, window_s: 3.0}
+
+experiments:
+  # ------------------------------------------------------------------ cart friction
+  - id: FR_BREAK
+    group: friction
+    split: friction
+    title: Breakaway voltage map (static friction vs. position and direction)
+    excitation: {type: breakaway, positions: 9, rate_v_s: 0.4, max_voltage: 4.0, settle_s: 1.0}
+    end: {max_s: 900.0}
+    repeats: 2
+  - id: FR_SWEEP
+    group: friction
+    split: friction
+    title: Constant-velocity sweeps (kinetic friction vs. position, speed and direction)
+    # 0.02 and 0.05 m/s gave the same level on the rig (Stribeck speed ~0.012 m/s), so the slowest
+    # full-rail passes (65 s and 26 s each way) were replaced by 0.04 m/s; 0.5 m/s widens the viscous fit
+    excitation: {type: velocity_sweep, speeds: [0.04, 0.1, 0.2, 0.3, 0.4, 0.5], accel: 1.0}
+    end: {max_s: 900.0}
+    repeats: 2
+  - id: FR_STEP
+    group: friction
+    split: friction
+    title: Open-loop voltage steps (actuator gain and acceleration response)
+    excitation: {type: voltage_steps, volts: [1.5, 2.5, 3.5], duration: 3.0}
+    end: {max_s: 900.0}
+    repeats: 1
+  - id: FR_REVERSAL
+    group: friction
+    split: friction
+    title: Small-amplitude reversals (pre-sliding / reversal friction)
+    excitation: {type: reversal, positions: 3, amplitude: 0.002, frequency_hz: 0.5, cycles: 4}
+    end: {max_s: 900.0}
+    repeats: 1
+
+  # ------------------------------------------------------------------ identification (ID)
+  - {id: FD_P05, group: damping, split: id, title: Free decay +5 deg, initial_angle: 5, excitation: {type: hold}}
+  - {id: FD_M10, group: damping, split: id, title: Free decay -10 deg, initial_angle: -10, excitation: {type: hold}}
+  - {id: FD_P20, group: damping, split: id, title: Free decay +20 deg, initial_angle: 20, excitation: {type: hold}}
+  - {id: FD_P28, group: damping, split: id, title: Free decay +28 deg (manuscript), initial_angle: 28, excitation: {type: hold}}
+  - {id: FD_P03, group: damping, split: id, title: Free decay +3 deg (manuscript), initial_angle: 3, excitation: {type: hold}}
+  - id: MS_A1_P12
+    group: damping
+    split: id
+    title: Multisine a1 from +12 deg (manuscript)
+    initial_angle: 12
+    excitation: {type: multisine, signal: a1, duration: 40.0, ramp: 3.0, level: 0.7}
+  - id: MS_A2_M12
+    group: damping
+    split: id
+    title: Multisine a2 from -12 deg (manuscript)
+    initial_angle: -12
+    excitation: {type: multisine, signal: a2, duration: 40.0, ramp: 3.0, level: 0.7}
+  - id: MS_A1_HI
+    group: damping
+    split: id
+    title: Multisine a1 from rest, high amplitude
+    excitation: {type: multisine, signal: a1, duration: 40.0, ramp: 3.0, level: 1.0}
+
+  # ------------------------------------------------------------------ validation (model selection)
+  - id: PULSE_P15
+    group: damping
+    split: val
+    title: Transport pulse from +15 deg (manuscript)
+    initial_angle: 15
+    excitation: {type: pulse, distance: 0.5, period: 3.0}
+  - {id: FD_M23, group: damping, split: val, title: Free decay -23 deg (manuscript), initial_angle: -23, excitation: {type: hold}}
+  - id: MS_A2_LO
+    group: damping
+    split: val
+    title: Multisine a2 from rest, low amplitude
+    excitation: {type: multisine, signal: a2, duration: 40.0, ramp: 3.0, level: 0.4}
+
+  # ------------------------------------------------------------------ test (held out)
+  - id: MS_A3_M08
+    group: damping
+    split: test
+    title: Multisine a3 from -8 deg (manuscript)
+    initial_angle: -8
+    excitation: {type: multisine, signal: a3, duration: 40.0, ramp: 3.0, level: 0.7}
+  - {id: FD_P30, group: damping, split: test, title: Free decay +30 deg (manuscript), initial_angle: 30, excitation: {type: hold}}
+  - {id: FD_M15, group: damping, split: test, title: Free decay -15 deg, initial_angle: -15, excitation: {type: hold}}
+  - id: MS_A3_HI
+    group: damping
+    split: test
+    title: Multisine a3 from rest, high amplitude
+    excitation: {type: multisine, signal: a3, duration: 40.0, ramp: 3.0, level: 1.0}

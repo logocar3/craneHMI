@@ -1,0 +1,263 @@
+% Identification of the swing-damping (pendulum) models -- EDIT THIS FILE FREELY.
+%
+% Sections shared with system_identification.tex live in shared/*.tex (\input below); editing one changes
+% both documents. The numbers and tables come from the latest analysis run of the results folder below:
+% analyze.py lab writes <resultsdir>/method_values.tex (macros \Method...) and method_tab_*.tex on every
+% run and never touches this file. Analysis results live next to the recordings, in
+% <data folder>/results/<name>_<time>/report (a new folder per run), and every run also copies this file and shared/ there with
+% \resultsdir set to that folder (compiled with --pdf; a copy edited there is kept). This master copy reads
+% the default run (analyze.py lab on data/runs); point \resultsdir to e.g.
+% ../data/runs/<session>/results/lab_<time>/report for one session, or to ../results/synthetic_<time>/report for the
+% benchmark. Compile here, e.g.  latexmk -pdf pendulum_identification.tex  (run analyze.py first).
+\newcommand{\resultsdir}{../data/runs/results/lab/report}
+
+\documentclass[a4paper,10pt]{article}
+\input{shared/preamble}
+\LoadResults{method_values}
+% what drives the swing equation and what the size selection compares (used by the shared sections)
+\newcommand{\SwingInput}{the measured trolley acceleration $a(t)$, an input of the model
+  (Section~\ref{sec:data})}
+\newcommand{\SelectionMeasure}{mean validation angle RMSE\MethodRolloutSel}
+
+\begin{document}
+\title{Identification of the Swing-Damping Models}
+\author{}
+\date{\MethodDate}
+\maketitle
+\ResultsNote
+\tableofcontents
+
+% ---------------------------------------------------------------------------------------------
+\section{Overview}
+This document describes how the damping models of the pendulum were identified and evaluated. Only the swing
+equation is identified: the trolley motion is taken as measured. The companion document
+\emph{Identification of the Complete Crane Model} identifies the cart equation together with the swing equation.
+There are \MethodNrec{} swing records, \MethodNid{} for identification, \MethodNval{} for validation and
+\MethodNtest{} for testing. The procedure is
+\begin{enumerate}
+\item preprocess every recording into a record on a uniform time grid that starts at the release
+  (Section~\ref{sec:data});
+\item calibrate the equivalent pendulum length $l$ and the speed range $\Omega$ of the damping laws
+  (Section~\ref{sec:calib});
+\item fit every model by output error: the model is simulated over each identification record from its initial
+  state, driven only by the measured trolley acceleration, and its parameters minimise the squared difference
+  between the simulated and the measured angle (Sections~\ref{sec:models}--\ref{sec:proc});
+\item choose the PI--TS size $K$\ifnum\MethodNNlayers=0\else{} and the network size $H$\fi{} on the validation records
+  (Section~\ref{sec:sel});
+\item evaluate every model by the same free-run simulation on all records, reporting the angle RMSE per split;
+  the test records are used only here (Section~\ref{sec:eval}).
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\section{Data and preprocessing}\label{sec:data}
+\input{shared/recordings}
+
+For the swing models, one recording becomes one record as follows.
+\begin{enumerate}
+\item \textbf{Resampling.} $\theta$ and $s$ are linearly interpolated onto a uniform grid with
+  $\Delta t=\MethodDt$~s (the logged tick times jitter by a fraction of a millisecond).\MethodDecimateNote
+\item \textbf{Trolley acceleration.} The model input $a(t)$ is the second derivative of the measured position
+  (\MethodFilterNameS). The commanded acceleration of the servo is never used by the models.
+\item \textbf{Cut.} The record is cut at the release and limited in length, and its initial state is taken as
+  described above.
+\end{enumerate}
+The identification set has \MethodNid{} records with \MethodIdSamples{} samples in total
+(Table~\ref{tab:method_experiments}).
+
+\ResultInput{method_tab_experiments}
+
+% ---------------------------------------------------------------------------------------------
+\section{Calibration of $l$ and $\Omega$}\label{sec:calib}
+\input{shared/length}
+
+The upper speed of the damping laws is $\Omega=\lceil 10\cdot\MethodOmegaMargin\,\max|\omega|\rceil/10$ from the
+peak angular speed of the identification records (first derivative of the measured angle,
+\MethodFilterNameTheta): peak $\MethodPeakSpeed$~rad/s, so $\Omega=\MethodOmega$~rad/s (\MethodOmegaRule).
+The same damped-sine fits give the log-decrement damping of the small-angle reference model: the median
+$d_0=2\varsigma=\MethodDzero$~1/s over \MethodNlogdec{} decays.
+
+% ---------------------------------------------------------------------------------------------
+\section{Model class and parametrisation}\label{sec:models}
+\input{shared/swing_laws}
+
+The small-angle reference models replace $\sin\theta\to\theta$, $\cos\theta\to1$ in~\eqref{eq:swing} and use a
+constant $d_0$. The trolley position does not enter the swing dynamics; the trolley trajectory is the measured
+one for every model.
+
+% ---------------------------------------------------------------------------------------------
+\section{Free-run simulation}\label{sec:sim}
+\input{shared/output_error}
+
+Here the record starts at the release, from $(\theta_0,\omega_0)$, and the acceleration at the intermediate
+Runge--Kutta stage instants is linearly interpolated between samples. The angular speed is limited to
+$|\omega|\le60$~rad/s after every sample.
+
+% ---------------------------------------------------------------------------------------------
+\section{Output-error criterion}\label{sec:crit}
+With $E$ identification records of $N_e$ samples, the fitted parameters minimise (manuscript eqs.~(22)--(23))
+\begin{equation}
+J(p)=\frac{1}{E}\sum_{e=1}^{E}\frac{1}{N_e}\sum_{n=1}^{N_e}
+\left(\frac{\hat\theta_{e,n}(p)-\theta_{e,n}}{\sigma}\right)^{2}+\lambda\,R_d(p),\label{eq:J}
+\end{equation}
+with $E=\MethodNid$, $\sigma=\MethodSigma$~rad, $\lambda=\MethodLambda$\MethodLambdaRule{} and the regulariser $R_d$ of the damping
+law (Section~\ref{sec:models}). Every record has the same weight regardless of its length. Without the
+regulariser, $\sigma\sqrt{J}$ is the record-averaged RMS angle error; for example $J=1000$ corresponds to
+$\MethodJexample^\circ$.
+
+\MethodRolloutNote
+
+% ---------------------------------------------------------------------------------------------
+\section{Optimiser}\label{sec:opt}
+\input{shared/optimiser}
+
+% ---------------------------------------------------------------------------------------------
+\section{Fitting procedure}\label{sec:proc}
+The fits run in three stages; every stage starts from the result of the previous one, and independent fits of a
+stage run in parallel worker processes.
+\begin{center}\begin{tabular}{p{2.4cm}p{5.6cm}p{5.2cm}c}\toprule
+Stage & Models & Start & Limit \\ \midrule
+1. Baselines & small-angle model with fitted $d_0$; nonlinear model with constant $d$ & $d=0.2$~1/s &
+  \MethodIterBaseline \\
+2. Parametric, fixed knots & parametric law; PI--TS with uniform knots for every $K$ &
+  $\beta_v=0.5\hat d$, $\beta_q=0.1\hat d$, $\beta_c=0.05\hat d$, $\varepsilon=0.1$; all $\eta_j=\hat d$ &
+  \MethodIterJoint{} / \MethodIterFixed \\
+\ifnum\MethodNNlayers=0
+3. Learned knots & PI--TS with learned knots for every $K>2$, from \MethodNpartitions{} initial partitions (no neural
+  model in this run) &
+  knots of eq.~(24) with $p\in\{\MethodPowers\}$, $\eta$ interpolated from the stage-2 fit & \MethodIterJoint \\
+\else
+3. Learned knots, networks & PI--TS with learned knots for every $K>2$, from \MethodNpartitions{} initial
+  partitions; networks for every $H$ from \MethodNNstarts{} random starts &
+  knots of eq.~(24) with $p\in\{\MethodPowers\}$, $\eta$ interpolated from the stage-2 fit; network
+  near-constant at $\hat d$ & \MethodIterJoint \\
+\fi
+\bottomrule\end{tabular}\end{center}
+$\hat d$ is the constant damping of the stage-1 nonlinear fit. Eq.~(24):
+$\xi_j=(j-1)\delta+(\Omega-(K-1)\delta)\big((j-1)/(K-1)\big)^{p}$ (uniform for $p=1$, denser at low speed for
+$p=2,3$).\ifnum\MethodNNlayers=0{} For each $K$ the start with the lowest $J$ is kept\else{} The random network
+starts draw $|w_{1j}|\in[2,6]$ with random sign and first-layer tanh centres spread
+over $[0,1]$; \ifnum\MethodNNlayers=2 the second layer $W_{2,jk}\sim\mathcal{N}(0,1.5^2/H)$,
+$b_{2j}\sim\mathcal{N}(0,0.1^2)$, the output weights $w_{3j}\sim\mathcal{N}(0,0.3^2)$ and $b_3$\else
+$w_{2j}\sim\mathcal{N}(0,0.3^2)$ and $b_2$\fi{} such that $\rho_d\approx\hat d$ (seed \MethodSeed). For each $K$ and
+$H$ the start with the lowest $J$ is kept\fi; with $K=2$ there are no interior knots and the learned model equals
+the fixed one.\ifnum\MethodNNlayers=0\else\MethodNNTraining\fi{} In this run the identification took
+\MethodWallMinutes{} minutes (wall time); \MethodLimitHits.
+
+% ---------------------------------------------------------------------------------------------
+\section{Model selection}\label{sec:sel}
+\input{shared/selection}
+In this run $K=\MethodSelK$\ifnum\MethodNNlayers=0{} is\else{} and $H=\MethodSelH$ are\fi{} selected.
+
+\ResultInput{method_tab_selection}
+
+% ---------------------------------------------------------------------------------------------
+\section{The identified model, sample by sample}\label{sec:sampled}
+\IfFileExists{\resultsdir/method_tab_samples.tex}{%
+This section writes out the identified model as the program computes it, on the sampled data. The example is
+\MethodExModel{}.
+
+\paragraph{The identified model.} With the calibrated length, \eqref{eq:swing} reads
+\begin{equation}
+\dot\theta=\omega,\qquad
+\dot\omega=-\MethodGl\,\sin\theta-\rho_d(|\omega|)\,\omega-\MethodInvL\,a\cos\theta
+\qquad\left[\tfrac{g}{l}=\MethodGl~\mathrm{s^{-2}},\ \tfrac1l=\MethodInvL~\mathrm{m^{-1}}\right].
+\label{eq:identified}
+\end{equation}
+For the PI--TS model, $\rho_d$ is the piecewise linear interpolation of the identified values $\eta_j$ over the
+knots $\xi_j$ (Table~\ref{tab:method_law}), constant above $\Omega=\MethodOmega$~rad/s:
+\begin{equation*}
+\rho_d(z)=\eta_j+\frac{z-\xi_j}{\xi_{j+1}-\xi_j}\,(\eta_{j+1}-\eta_j),\quad \xi_j\le z\le\xi_{j+1},\qquad
+z=\min(|\omega|,\Omega).
+\end{equation*}
+Table~\ref{tab:method_rho} compares its damping coefficient with that of the other fitted laws.
+
+\ResultInput{method_tab_model}
+
+\paragraph{The model on the samples.} A record is a sequence of samples $n=0,\dots,N-1$ at $t_n=n\,\Delta t$,
+$\Delta t=\MethodDtRec$~s: the input $a_n$ (trolley acceleration) and the measured angle $\theta_n$. The model state
+$x_n=(\hat\theta_n,\hat\omega_n)$ starts at the record's initial state, $x_0=(\theta_0,\omega_0)$, and is
+advanced from sample to sample by \MethodSubsteps{} classical Runge--Kutta steps of $h=\Delta t/\MethodSubsteps
+=\MethodStep$~s. Between two samples the input is the straight line through $a_n$ and $a_{n+1}$, so a step that
+starts at the fraction $c$ of the sample interval uses
+$a^{(1)}=a_n+c\,(a_{n+1}-a_n)$, $a^{(2)}=a_n+(c+\tfrac{h}{2\Delta t})(a_{n+1}-a_n)$ and
+$a^{(4)}=a_n+(c+\tfrac{h}{\Delta t})(a_{n+1}-a_n)$. With $F(\theta,\omega,a)$ the right-hand side
+of~\eqref{eq:identified}, one step from $(\theta,\omega)$ is
+\begin{align*}
+k_1&=F(\theta,\omega,a^{(1)}), & k_2&=F\big(\theta+\tfrac h2\omega,\ \omega+\tfrac h2k_1,\ a^{(2)}\big),\\
+k_3&=F\big(\theta+\tfrac h2\omega_2,\ \omega+\tfrac h2k_2,\ a^{(2)}\big), &
+k_4&=F\big(\theta+h\,\omega_3,\ \omega+h\,k_3,\ a^{(4)}\big),
+\end{align*}
+with $\omega_2=\omega+\frac h2k_1$, $\omega_3=\omega+\frac h2k_2$, and
+\begin{equation*}
+\theta\leftarrow\theta+\tfrac h6\big(\omega+2\omega_2+2\omega_3+\omega+h\,k_3\big),\qquad
+\omega\leftarrow\omega+\tfrac h6\big(k_1+2k_2+2k_3+k_4\big).
+\end{equation*}
+After the last step of the interval, $|\hat\omega_{n+1}|$ is limited to 60~rad/s. The measured angle $\theta_n$
+never enters the recursion; it is used only in the criterion~\eqref{eq:J}, sample by sample, as
+$(\hat\theta_n-\theta_n)/\sigma$.
+
+\paragraph{Example on actual samples.} Record \MethodExRecord{} (\MethodExKind, identification split) has
+$N=\MethodExN$ samples (\MethodExSeconds~s) and starts at $\theta_0=\MethodExThetaZero^\circ$,
+$\omega_0=\MethodExOmegaZero$~rad/s; the motion begins at $t=\MethodExOnset$~s and the trolley acceleration
+reaches $|a_n|=\MethodExAmax$~m/s$^2$. Table~\ref{tab:method_samples} lists the input, the measured angle and the
+simulated state sample by sample from the onset of motion, then at a few later instants, and
+Figure~\ref{fig:method_samples} shows the first seconds of the motion on the sample grid. Over the
+whole record the simulated angle differs from the measured one by $\MethodExRMSE^\circ$ RMS (at most
+$\MethodExMaxErr^\circ$).
+
+\ResultInput{method_tab_samples}
+
+\begin{figure}[!htbp]\centering
+\includegraphics[width=0.9\textwidth]{\resultsdir/\MethodExFigure}
+\caption{The first seconds of motion of record \MethodExRecord{} on the sample grid: the measured angle
+$\theta_n$ (dots),
+the free-run simulation $\hat\theta_n$ of \MethodExModel{} (line) and its input $a_n$.}
+\label{fig:method_samples}
+\end{figure}
+}{\emph{This results folder predates this section: rerun \texttt{analyze.py lab} (or with \texttt{--reuse})
+to generate its tables and figure.}}
+
+% ---------------------------------------------------------------------------------------------
+\section{Evaluation}\label{sec:eval}
+Every model is simulated over every record (identification, validation and test) exactly as in
+Section~\ref{sec:sim}, from the record's initial state and driven by its measured acceleration. The measure is
+the angle RMSE of each record in degrees,
+\begin{equation*}
+\mathrm{RMSE}_e=\sqrt{\frac{1}{N_e}\sum_{n=1}^{N_e}(\hat\theta_{e,n}-\theta_{e,n})^2},
+\end{equation*}
+summarised per split by the mean, the standard deviation and the 95\,\% Student-$t$ interval of the mean over the
+records. The test split is the final, unbiased comparison. For PI--TS models the sensitivity indicators of
+eq.~(26), $\mathcal{I}_j=\frac1N\sum_n\omega_n^2\mu_j(|\omega_n|)^2$ over the simulated identification speeds,
+show how strongly the data constrain each damping value $\eta_j$: a value with small $\mathcal{I}_j$ is poorly
+identified.
+
+% ---------------------------------------------------------------------------------------------
+\section{Settings}
+\begin{center}\begin{tabular}{lc}\toprule Setting & Value \\ \midrule
+Pendulum length $l$ [m] & $\MethodL$ \\
+$\Omega$ [rad/s] & $\MethodOmega$ \\
+Sampling period $\Delta t$ [s] & \MethodDtRec \\
+RK4 substeps & \MethodSubsteps \\
+$\sigma$ [rad] / $\lambda$ & $\MethodSigma$ / $\MethodLambda$ \\
+$d_{\min}$, $d_{\max}$ [1/s] & $\MethodDmin$, $\MethodDmax$ \\
+Minimum knot gap $\delta$ [rad/s] & $\MethodDelta$ \\
+$K$ values / initial partitions $p$ & \MethodKlist{} / \MethodPowers \\
+\ifnum\MethodNNlayers=0
+Neural model & none \\
+\else
+$H$ values / network starts & \MethodHlist{} / \MethodNNstarts \\
+Hidden layers of the network & \MethodNNlayers \\
+Training of the networks & \MethodNNOptimizer \\
+\fi
+Iteration limits: baseline / fixed / joint & \MethodIterBaseline{} / \MethodIterFixed{} / \MethodIterJoint \\
+Selection tolerance & \MethodTol \\
+Derivative filter & \MethodFilterSettings \\
+Maximum record length [s] & \MethodMaxSeconds \\
+Random seed & \MethodSeed \\
+\bottomrule\end{tabular}\end{center}
+
+\paragraph{Implementation.} Preprocessing: \texttt{crane\_ident/dataset.py}; laws, simulation, criterion and
+optimiser: \texttt{model.py} (\texttt{simulate}, \texttt{Objective}, \texttt{fit\_lm}); calibration, stages,
+selection and evaluation: \texttt{identify.py}; the values of this document: \texttt{method\_report.py}.
+
+\end{document}

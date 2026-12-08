@@ -1,0 +1,298 @@
+# Constrained multiobjective SAC with goal-aligned, constraint-progress reward shaping.
+# Derived from research_sac_lexicographic.yaml (left unchanged). Differences:
+#   physics   control_dt 0.01, force_limit 42.5 N, operating_clearance 0 (as research_custom)
+#   reward    goal-aligned terms + per-constraint progress toward the angle/position regions
+#   SAC       alpha_init 0.2 (no max), gamma 0.999 (~10 s horizon at dt 0.01), replay 4M
+#   duals     frozen at 0 (dual_initial 0, lr 1e-6): feasibility is pure shaped-reward SAC;
+#             hard limits are enforced by evaluation admission, gradient projection and rollback.
+#             With live duals the over-estimated cost critics (1.3 vs true max 1.0) times
+#             lambda=10 made an early wall crash look cheaper than surviving.
+#   LR        constant (plateau decay cut LR 10x while the policy was regressing)
+#   alpha     min_alpha 0.01 keeps exploration (alpha had collapsed to 0.006)
+# 20 s episodes, final 2 s window, rails +/-0.6 m. Full guide: docs/MULTIOBJECTIVE.md.
+# All stages compose global -> defaults -> THIS stage; no previous-stage inheritance.
+# Costs/limits/order/phase pacing are start-only. SAC optimizer controls remain live.
+simulator:
+  cart_mass: 4.0
+  pole_mass: 0.36
+  com_length: 0.451
+  pole_length: 0.5
+  pole_inertia: 0.08433
+  gravity: 9.81
+  cart_viscous: 10.0
+  cart_coulomb: 3.15
+  cart_static: 3.25
+  pole_viscous: 0.00145
+  pole_coulomb: 0.0
+  cart_smooth_speed: 0.02
+  pole_smooth_speed: 0.05
+  friction_mode: stiction
+  cart_positive_scale: 1.0
+  cart_negative_scale: 1.02
+  age_years: 0.0
+  cart_coulomb_multiplier_20y: 2.5
+  cart_viscous_multiplier_20y: 2.0
+  pole_friction_multiplier_20y: 2.0
+  force_limit: 42.5
+  force_per_volt: 2.25
+  position_limit: 0.6
+  control_dt: 0.01
+  integration_substeps: 4
+  input_delay_samples: 0
+  input_delay_range: null
+  x_quantum: 4.39453125e-05
+  angle_bins: 16384
+  x_noise_std: 0.0
+  angle_noise_std: 0.0
+environment:
+  history_length: 8
+  history_stride: 4
+  recent_action_steps: 4
+  episode_seconds: 10.0
+  operating_clearance: 0.0
+  include_time: true
+training:
+  total_transitions: 100000000
+  num_envs: 64
+  rollout_steps: 8
+  updates_per_batch: 32
+  learning_starts: 50000
+  random_action_hold_steps: 10
+  seed: 7
+  device: cuda
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  save_replay: true
+  best_checkpoint_include_replay: true
+  torch_threads: 1
+curriculum:
+  enabled: false
+staged_curriculum:
+  enabled: false
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_constrained_lexicographic_shaped_100m
+# Dense reward is goal-aligned with the multiobjective section below. It drives the
+# actor only in the `feasibility` phase; x/phi/u refinement then uses the cost critics.
+#   up = (1+cos phi)/2: 0 hanging, 1 upright
+#   up term      0.5*up                     swing-up guidance, always on
+#   goal weight  w = 0.25 -> 1.0 over t=10..18 s, full weight in the final 2 s window
+#   inside = |phi|<10 deg AND |x|<0.3 m  (angle_limit_deg, position_limit; cos(10 deg)=0.98481)
+#   goal bonus   +1 when inside
+#   x bonus      +0.1*(1 - |x|/0.3) (x_reference) only when inside: 0.1 centred, 0 at the
+#                region edge, 0 everywhere else (never negative)
+#   phi bonus    0.1*(3 - min(2|sin(phi/2)|/0.17453, 3))  (angle_reference 10 deg):
+#                0.3 upright, falls linearly to 0 at |phi| >= 30 deg
+#   u error      (u / 10)^2 (u_reference 10 V), weighted by up
+# Zero floor: every stationary state scores >= 0 (0.5*up - w*up*0.02 >= 0.48*up), and
+# hanging still scores exactly 0, wherever the cart is and even when holding against
+# stiction. Only termination and moving away from a constraint region are negative.
+# Constraint-region progress (potential difference, one term per hard constraint):
+#   reward = k * (distance_to_region(previous step) - distance_to_region(now))
+#   +k*distance when moving toward the region, -k*distance moving away, 0 inside it;
+#   oscillating back and forth earns nothing net (the sum telescopes).
+#   angle region |phi| < 10 deg: distance = max(2|sin(phi/2)| - 2 sin(5 deg), 0),
+#                2 sin(5 deg) = 0.17431 (chord, wrap-safe), k = 10
+#   position region |x| < 0.3 m: distance = max(|x| - 0.3, 0), k = 50
+#                counted only while the pole is inside its angle region (|phi| < 10 deg):
+#                cart travel during swing-up and while hanging is neither rewarded nor
+#                penalised; once balancing, moving toward |x| < 0.3 is rewarded and
+#                drifting out is penalised.
+# Episode return floor: base terms >= 0 in every state and angle progress sums to >= 0
+# from a hanging start, so a wall hit costs -10. It can only go lower if the cart left
+# the position region while the pole was balanced (the behaviour being penalised).
+#   Not scaled by dt: the per-step change already shrinks with dt.
+# If you change multiobjective limits/references, update the matching constants here.
+reward:
+  expression: >-
+    (dt / 0.02) * (0.5 * (1 + cos(phi)) / 2
+    + (0.25 + 0.75 * clip((t - 10) / 8, 0, 1)) * (
+    where(cos(phi) > 0.98481, where(abs(x) < 0.3, 1.1 - 0.1 * abs(x) / 0.3, 0), 0)
+    + 0.1 * (3 - minimum(2 * abs(sin(phi / 2)) / 0.17453, 3))
+    - (1 + cos(phi)) / 2 * 0.02 * (u / 10)**2))
+    + 10 * (maximum(2 * abs(sin(phi_prev / 2)) - 0.17431, 0)
+    - maximum(2 * abs(sin(phi / 2)) - 0.17431, 0))
+    + where(cos(phi) > 0.98481,
+    50 * (maximum(abs(x_prev) - 0.3, 0) - maximum(abs(x) - 0.3, 0)), 0)
+    - 10 * terminated
+  revision: 0
+schema_version: 1
+learning_schedule:
+  enabled: true
+  continue_after_complete: true
+  defaults:
+    gate:
+      final_success_threshold: 1.0
+      rail_hit_threshold: 0.0
+      consecutive_passes: 3
+      validation_episodes: 20
+      eval_every: 50000
+      min_stage_steps: 100000
+      transition_warmup: 10000
+    randomization:
+      friction_scale:
+        uniform:
+        - 0.0
+        - 0.0
+      input_delay_samples:
+        integer:
+        - 0
+        - 0
+  stages:
+  - name: Swing-up without friction or delay
+  - name: Delay 0-1 samples
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 1
+  - name: Delay 0-2 samples
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 2
+  - name: Delay 0-3 samples
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 3
+  - name: Friction 0.05-0.1 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 3
+      friction_scale:
+        uniform:
+        - 0.05
+        - 0.1
+  - name: Friction 0.1-0.2 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 3
+      friction_scale:
+        uniform:
+        - 0.1
+        - 0.2
+  - name: Friction 0.175-0.35 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 3
+      friction_scale:
+        uniform:
+        - 0.175
+        - 0.35
+  - name: Friction 0.25-0.5 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 3
+      friction_scale:
+        uniform:
+        - 0.25
+        - 0.5
+  - name: Friction 0.35-0.7 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 3
+      friction_scale:
+        uniform:
+        - 0.35
+        - 0.7
+  - name: Friction 0.5-1 of target
+    randomization:
+      input_delay_samples:
+        integer:
+        - 0
+        - 3
+      friction_scale:
+        uniform:
+        - 0.5
+        - 1.0
+algorithm: sac_lexicographic
+sac_lexicographic:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003
+  actor_learning_rate: null
+  critic_learning_rate: null
+  alpha_learning_rate: null
+  lr_schedule: constant
+  lr_plateau_factor: 0.5
+  lr_plateau_patience: 5
+  lr_plateau_cooldown: 2
+  lr_plateau_min_delta: 0.001
+  lr_min_factor: 0.1
+  lr_plateau_grace_evaluations: 2
+  lr_schedule_alpha: false
+  lr_restart_on_stage_change: true
+  actor_scale_mode: bounded_log_std
+  log_std_min: -5.0
+  log_std_max: 2.0
+  policy_update_interval: 1
+  target_update_interval: 1
+  gamma: 0.999
+  tau: 0.005
+  alpha_init: 0.2
+  min_alpha: 0.01
+  max_alpha: null
+  fixed_alpha: false
+  target_entropy: auto
+  batch_size: 256
+  replay_capacity: 4000000
+  replay_device: same
+  max_grad_norm: 10.0
+multiobjective:
+  window_seconds: 2.0
+  angle_limit_deg: 10.0
+  position_limit: 0.3
+  x_reference: 0.3
+  angle_reference_deg: 10.0
+  u_reference: 10.0
+  signal_source: state
+  objective_order:
+  - x
+  - phi
+  - u
+  objective_tolerances:
+    x: 0.02
+    phi: 0.02
+    u: 0.01
+  qualification_checks: 3
+  objective_patience: 5
+  min_phase_steps: 100000
+  objective_min_delta: 0.001
+  refine_after_curriculum: true
+  rollback_on_failure: true
+  cost_gamma: 1.0
+  angle_violation_budget: 0.0
+  position_violation_budget: 0.0
+  dual_learning_rate: 1.0e-06
+  dual_initial: 0.0
+  dual_max: 1.0
+  project_constraints: true
+  projection_iterations: 20
+  projection_tolerance: 1.0e-08
+  failure_soft_cost: 1.0

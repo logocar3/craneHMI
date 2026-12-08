@@ -1,0 +1,26 @@
+\contentsline {section}{\numberline {1}Overview}{2}{section.1}%
+\contentsline {section}{\numberline {2}Data}{2}{section.2}%
+\contentsline {paragraph}{Swing records.}{2}{section*.2}%
+\contentsline {paragraph}{Closed-loop records.}{2}{section*.3}%
+\contentsline {paragraph}{Angle sign.}{3}{section*.4}%
+\contentsline {section}{\numberline {3}Calibration of $l$, $V$ and $\Omega $}{3}{section.3}%
+\contentsline {section}{\numberline {4}Equations of motion}{3}{section.4}%
+\contentsline {subsection}{\numberline {4.1}Cart}{3}{subsection.4.1}%
+\contentsline {subsection}{\numberline {4.2}Swing}{3}{subsection.4.2}%
+\contentsline {paragraph}{Regularisers of the damping laws.}{4}{section*.5}%
+\contentsline {subsection}{\numberline {4.3}Coupled system}{4}{subsection.4.3}%
+\contentsline {subsection}{\numberline {4.4}Cart friction}{4}{subsection.4.4}%
+\contentsline {subsection}{\numberline {4.5}Angle offsets}{5}{subsection.4.5}%
+\contentsline {subsection}{\numberline {4.6}Parameters}{5}{subsection.4.6}%
+\contentsline {section}{\numberline {5}The servo}{5}{section.5}%
+\contentsline {section}{\numberline {6}Closed-loop free-run simulation}{5}{section.6}%
+\contentsline {section}{\numberline {7}Output-error criterion}{6}{section.7}%
+\contentsline {section}{\numberline {8}Optimiser}{6}{section.8}%
+\contentsline {section}{\numberline {9}Fitting procedure}{6}{section.9}%
+\contentsline {paragraph}{Stage 1: equation error.}{6}{section*.6}%
+\contentsline {paragraph}{Stage 2: joint output error.}{7}{section*.7}%
+\contentsline {section}{\numberline {10}Model selection}{7}{section.10}%
+\contentsline {section}{\numberline {11}Evaluation}{7}{section.11}%
+\contentsline {section}{\numberline {12}Limitations}{7}{section.12}%
+\contentsline {section}{\numberline {13}Settings}{8}{section.13}%
+\contentsline {paragraph}{Implementation.}{8}{section*.8}%

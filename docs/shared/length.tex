@@ -1,0 +1,12 @@
+% Shared: calibration of the equivalent pendulum length l.
+% Used by pendulum_identification.tex and system_identification.tex. EDIT FREELY: both documents change.
+The pendulum is not a point mass on a massless rod, so the swing equation uses an equivalent length
+$l=g/\omega_{n0}^2$ obtained from the small-amplitude identification free decays
+($|\theta_0|\le\MethodLogdecMax^\circ$). On the first 15~s of each, the damped sine
+$\theta(t)=A\,e^{-\varsigma t}\cos(\omega_d t+\varphi)+c$ is fitted by nonlinear least squares,
+$\omega_n=\sqrt{\omega_d^2+\varsigma^2}$, and the first-order amplitude correction of the pendulum period gives
+$\omega_{n0}=\omega_n(1+\bar A^2/16)$ with the mean amplitude $\bar A$ over the window. The median over the
+\MethodLnfits{} decays is used: $l=\MethodL$~m (spread $\MethodLspread$~m). The length is fixed before the
+model fits and is not refined by them.
+
+\ResultInput{method_tab_length}

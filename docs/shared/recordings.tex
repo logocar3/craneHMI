@@ -1,0 +1,25 @@
+% Shared: laboratory rig, recorded signals, splits and the preparation of a swing record.
+% Used by pendulum_identification.tex and system_identification.tex. EDIT FREELY: both documents change.
+The data are \MethodSource. The rig is a trolley on a horizontal rail, driven by a DC motor through a voltage
+amplifier, with a pendulum hanging from the trolley. A real-time controller runs one control tick every
+$\Delta t=\MethodDt$~s and logs at every tick: the time stamp, the trolley position $s$ from the cart encoder,
+the swing angle $\theta$ from the pendulum encoder (zeroed at rest during the session calibration, sign
+convention of the manuscript: the load lags an accelerating trolley), the voltage $u$ written to the amplifier,
+the servo references $s_{\mathrm{ref}},v_{\mathrm{ref}},a_{\mathrm{ref}}$, the active program segment and the
+servo's velocity estimate. Recordings made in one sitting form a \emph{session} (one folder); the protocol
+defines every experiment and fixes its split (identification, validation or test) before any fitting. All
+repetitions of an experiment share its split, so validation and test records are never seen by the fits.
+
+\paragraph{Swing records.} A swing experiment releases the pendulum from a held initial angle. Its record is
+prepared in the same way for every model:
+\begin{itemize}
+\item \textbf{Release.} The record starts at the release sample: the one accepted by the operator, otherwise the
+  automatic suggestion of the acquisition program.
+\item \textbf{Initial state.} $\theta_0$ is the mean measured angle over the last \MethodThetaSamples{} samples up
+  to the release (pendulum held still), $\omega_0=0$ (released from rest).
+\item \textbf{Length.} At most \MethodMaxSeconds~s after the release are kept.
+\item \textbf{Derivatives.} Where a derivative of a measured signal is needed (the trolley velocity and
+  acceleration, the angular speed and acceleration), it comes from the \MethodFilter, applied to the whole recording
+  on the uniform grid, so the release has no filter transient. The filter is chosen and tuned in the Filter tab
+  of \texttt{igor\_gui.py} (\texttt{settings/filter\_settings.json}).
+\end{itemize}

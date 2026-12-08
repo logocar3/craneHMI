@@ -1,0 +1,254 @@
+# Reference tracking (SAC) with position-dependent (spatial) cart friction and random start positions.
+# Copy of research_tracking_sac.yaml; differences:
+# - simulator.spatial_friction: every episode draws a new smooth friction profile along the rail,
+#   added to Coulomb and static friction (peak-to-peak <= 1 N x difficulty; docs/SPATIAL_FRICTION.md).
+#   Difficulty is randomized per episode: stage 1 in [0, 0.5], stage 2 in [0, 1].
+# - environment.reference_start_range: the cart starts at a random position over the same range as the
+#   references (stage 1 +/-0.15 m, stage 2 +/-0.3 m), so moves start and end all over the rail.
+# - reward: -100*maximum(abs(sway) - pi/36, 0), an extra penalty per sample for pole swing beyond
+#   5 deg from hanging (1.75 per sample per degree beyond), on top of -10*abs(sway).
+simulator:
+  file: ps600_plant_model.json
+  spatial_friction:
+    enabled: true
+    max_peak_to_peak_N: 1.0
+environment:
+  history_length: 8
+  history_stride: 2
+  recent_action_steps: 4
+  episode_seconds: 10.0
+  success_angle_deg: 10.0
+  success_cart_position: null
+  success_hold_seconds: 1.0
+  operating_clearance: 0.0
+  task: tracking
+  reference_range: 0.3
+  reference_start_range: 0.3
+  reference_position_tolerance: 0.01
+  reference_velocity_tolerance: 0.01
+  reference_angle_tolerance_deg: 1.0
+  reference_angular_velocity_tolerance: 0.2
+  reference_success_targets: 1
+  reference_end_on_reach: true
+sac:
+  hidden_sizes:
+  - 128
+  - 128
+  learning_rate: 0.0003
+  actor_learning_rate: null
+  critic_learning_rate: null
+  alpha_learning_rate: null
+  lr_schedule: constant
+  lr_plateau_factor: 0.5
+  lr_plateau_patience: 5
+  lr_plateau_cooldown: 2
+  lr_plateau_min_delta: 1.0
+  lr_min_factor: 0.1
+  lr_plateau_grace_evaluations: 2
+  lr_schedule_alpha: false
+  lr_restart_on_stage_change: true
+  actor_scale_mode: bounded_log_std
+  log_std_min: -5.0
+  log_std_max: 2.0
+  policy_update_interval: 1
+  target_update_interval: 1
+  gamma: 0.995
+  tau: 0.005
+  alpha_init: 0.2
+  min_alpha: null
+  max_alpha: null
+  fixed_alpha: false
+  target_entropy: auto
+  batch_size: 1024
+  replay_capacity: 300000
+  replay_device: same
+  max_grad_norm: 10.0
+training:
+  total_transitions: 100000000
+  num_envs: 128
+  rollout_steps: 8
+  updates_per_batch: 64
+  learning_starts: 50000
+  random_action_hold_steps: 10
+  seed: 10
+  device: cpu
+  dtype: float32
+  snapshot_every: 50000
+  checkpoint_every: 500000
+  log_every_seconds: 2.0
+  save_replay: true
+  best_checkpoint_include_replay: true
+  torch_threads: 4
+curriculum:
+  enabled: false
+  increment: 0.1
+  final_success_threshold: 0.9
+  rail_hit_threshold: 0.0
+  consecutive_passes: 3
+  validation_episodes: 20
+  eval_every: 50000
+  min_stage_steps: 50000
+  transition_warmup: 10000
+staged_curriculum:
+  enabled: false
+  delay_ranges:
+  - - 0
+    - 1
+  - - 0
+    - 2
+  - - 1
+    - 3
+  friction_upper_bounds:
+  - 0.1
+  - 0.2
+  - 0.35
+  - 0.5
+  - 0.7
+  - 1.0
+  friction_lower_ratio: 0.5
+  penalty_fractions:
+  - 0.1
+  - 0.2
+  - 0.3
+  - 0.4
+  - 0.5
+  - 0.6
+  - 0.7
+  - 0.8
+  - 0.9
+  - 1.0
+  input_penalty_max: 0.01
+  edge_penalty_max: 0.1
+  edge_soft_zone: 0.1
+  terminal_penalty: 10.0
+  reward_reference_dt: 0.02
+  final_success_threshold: 0.9
+  rail_hit_threshold: 0.0
+  consecutive_passes: 3
+  validation_episodes: 20
+  eval_every: 50000
+  min_stage_steps: 100000
+  transition_warmup: 10000
+  continue_after_complete: true
+learning_schedule:
+  enabled: true
+  continue_after_complete: true
+  defaults:
+    reward:
+      expression: (- 10*maximum(abs(x) - 0.4, 0) - 0.001*u**2 + 500*target_reached - 10*terminated - 10*abs(sway))
+        - 0.01 - (5*abs(x - x_ref)) + 25*(first_x + first_v + first_sway + first_phi_dot) - 100*maximum(abs(sway) - pi/36, 0)
+      revision: 2
+    gate:
+      final_success_threshold: 0.9
+      rail_hit_threshold: 0.0
+      consecutive_passes: 3
+      validation_episodes: 50
+      eval_every: 500000
+      min_stage_steps: 100000
+      transition_warmup: 10000
+  stages:
+  - name: Short moves, loose tolerances
+    environment:
+      reference_range: 0.15
+      reference_start_range: 0.15
+      reference_position_tolerance: 0.03
+      reference_velocity_tolerance: 0.08
+      reference_angle_tolerance_deg: 8.0
+      reference_angular_velocity_tolerance: 0.6
+      reference_hold_seconds: 0.3
+    randomization:
+      friction_scale:
+        uniform:
+        - 4.0
+        - 5.0
+        unit: newton
+      spatial_friction_difficulty:
+        uniform:
+        - 0.0
+        - 0.5
+  - name: Full range, final tolerances
+    randomization:
+      friction_scale:
+        uniform:
+        - 4.0
+        - 5.0
+        unit: newton
+      spatial_friction_difficulty:
+        uniform:
+        - 0.0
+        - 1.0
+evaluation:
+  episodes: 20
+  seed: 1000000
+  device: cpu
+  record_episodes: 4
+  poll_seconds: 2.0
+  auto_start: true
+  final_wait_seconds: 120.0
+logging:
+  tensorboard: true
+  mlflow: false
+  mlflow_uri: null
+  experiment: PS600_tracking_spatial_sac
+reward:
+  expression: (- 10*maximum(abs(x) - 0.4, 0) - 0.01*u**2 + 500*target_reached - 10*terminated - 10*abs(sway)) -
+    0.01 + (0.5 - 0.5*abs(x - x_ref)) + 25*(first_x + first_v + first_sway + first_phi_dot) - 100*maximum(abs(sway) - pi/36, 0)
+  revision: 2
+schema_version: 1
+policy_protection:
+  enabled: true
+  eval_every_transitions: 500000
+  evaluation:
+    development_episodes: 200
+    confirmation_episodes: 200
+    fixed_seed: 41071
+    confirmation_seed: 91073
+    min_group_episodes: 10
+    scenarios: []
+    protected_groups: null
+    baseline_groups: null
+    target_groups: null
+    critical_groups: null
+    protect_threshold: 0.3
+    protect_return_progress: 0.1
+    suite_version: 1
+  promotion:
+    metric: return
+    min_return_improvement: 0.02
+    max_group_return_regression: 0.05
+    min_baseline_success: 0.2
+    max_group_success_regression: 0.03
+    max_group_safety_regression: 1.0
+    max_critical_violation_rate: 1.0
+    min_target_improvement: 0.02
+    allow_effort_tiebreaker: true
+    min_effort_improvement: 0.05
+    improvement_confidence: 0.0
+    require_confirmation: true
+    confirmation_margin: 0.05
+    keep_provisional: true
+  checkpoint:
+    keep_recent_training: 5
+    save_deployment: true
+    deploy_min_success: 0.85
+    deploy_max_violation_rate: 0.0
+  protected_replay:
+    enabled: true
+    sample_fraction: 0.2
+    max_transitions: 200000
+    staging_transitions: 65536
+    harvest_every_steps: 64
+    stratify_by_stage: true
+  regression:
+    enabled: true
+    success_drop_absolute: 0.1
+    return_drop: 0.1
+    confirmation_checks: 2
+    rollback_learning_rate_factor: 0.5
+    cooldown_transitions: 500000
+    max_rollbacks_per_run: 10
+    use_provisional: true
+  actor_anchor:
+    enabled: false
+    weight: 0.0
+    batch_size: 256
