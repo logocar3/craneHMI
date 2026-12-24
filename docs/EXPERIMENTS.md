@@ -170,6 +170,12 @@ manuscript experiments, off by default: `MS_A1_PUMP12` (id), `PULSE_PUMP15` (val
     excitation: {type: multisine, signal: a1, duration: 40.0, ramp: 3.0, level: 0.7}
 ```
 
+**Hands-free campaign (`protocols/pump_protocol.yaml`).** Every experiment starts with a pump, so nobody
+has to release or stop the pole: free decays from 5, 10, 15, 20, 23, 28 and 30°, three multisines and the
+transport pulse, three times each (about 25 min for a pole with low friction). Load it with *Protocol…*
+in the Experiments tab and keep *Auto-advance* ticked. When the GUI asks to stop the pole, leave it: the
+campaign goes on when the swing has died out. A fault still pauses the campaign.
+
 ### What the operator sees and does
 
 1. **Moving.** The cart goes to the start position and holds there.

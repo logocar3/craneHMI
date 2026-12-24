@@ -1,0 +1,55 @@
+# Hands-free campaign: every experiment starts with the energy pump, nobody touches the pole.
+#
+# Load it in the GUI with "2  Experiments" > "Protocol...", keep "Auto-advance" ticked and press "Start campaign".
+# Between experiments the GUI asks to stop the pole: just leave it, the campaign goes on by itself when the swing has
+# died out. A fault still pauses the campaign and needs the operator.
+#
+# The experiments mirror default_protocol.yaml (same splits, excitations and end conditions) with a pump instead of the
+# hand release; docs/EXPERIMENTS.md describes the pump. Left out: the 3 deg free decay (too small for the pump), the
+# multisines from rest and the cart friction programs (no pump; they are hands-free in the default protocol).
+# end.max_s counts from the start of the pump.
+
+name: PI-TS unknown-damping identification, hands-free (pumped starts only)
+defaults:
+  repeats: 3
+  start: center
+  initial_angle: rest
+  end: {amp_deg: 0.5, min_s: 10.0, max_s: 120.0, settle_s: 6.0, tail_s: 25.0, window_s: 3.0}
+
+experiments:
+  # ------------------------------------------------------------------ identification (ID)
+  - {id: PUMP_05, group: damping, split: id, title: Pumped to 5 deg, free decay, excitation: {type: pump, target_deg: 5}}
+  - {id: PUMP_10, group: damping, split: id, title: Pumped to 10 deg, free decay, excitation: {type: pump, target_deg: 10}}
+  - {id: PUMP_20, group: damping, split: id, title: Pumped to 20 deg, free decay, excitation: {type: pump, target_deg: 20}}
+  - {id: PUMP_28, group: damping, split: id, title: Pumped to 28 deg, free decay, excitation: {type: pump, target_deg: 28}}
+  - id: MS_A1_PUMP12
+    group: damping
+    split: id
+    title: Multisine a1 after a pump to 12 deg
+    startup: {type: pump, target_deg: 12}
+    excitation: {type: multisine, signal: a1, duration: 40.0, ramp: 3.0, level: 0.7}
+  - id: MS_A2_PUMP12
+    group: damping
+    split: id
+    title: Multisine a2 after a pump to 12 deg
+    startup: {type: pump, target_deg: 12}
+    excitation: {type: multisine, signal: a2, duration: 40.0, ramp: 3.0, level: 0.7}
+
+  # ------------------------------------------------------------------ validation (model selection)
+  - {id: PUMP_23, group: damping, split: val, title: Pumped to 23 deg, free decay, excitation: {type: pump, target_deg: 23}}
+  - id: PULSE_PUMP15
+    group: damping
+    split: val
+    title: Transport pulse after a pump to 15 deg
+    startup: {type: pump, target_deg: 15}
+    excitation: {type: pulse, distance: 0.5, period: 3.0}
+
+  # ------------------------------------------------------------------ test (held out)
+  - {id: PUMP_15, group: damping, split: test, title: Pumped to 15 deg, free decay, excitation: {type: pump, target_deg: 15}}
+  - {id: PUMP_30, group: damping, split: test, title: Pumped to 30 deg, free decay, excitation: {type: pump, target_deg: 30}}
+  - id: MS_A3_PUMP08
+    group: damping
+    split: test
+    title: Multisine a3 after a pump to 8 deg
+    startup: {type: pump, target_deg: 8}
+    excitation: {type: multisine, signal: a3, duration: 40.0, ramp: 3.0, level: 0.7}
