@@ -355,6 +355,8 @@ class Runner:
         # l_eff) and the scale of the planning damping that reproduces the angle reached
         self.pump_state: dict[str, Any] = {"l": None, "scale": 1.0, "stop_loss_deg": None}
         self.last_arrays: dict[str, np.ndarray] = {}      # signals of the last saved record
+        # load mass and length entered by the operator (keys of dataset.PARAMETERS), saved with every record
+        self.parameters: dict[str, Any] = {}
         # separate workers: a slow disk must not delay the next plan; one writer keeps the files in order
         self._planner = ThreadPoolExecutor(1, "igor-plan") if background else None
         self._writer = ThreadPoolExecutor(1, "igor-save") if background else None
@@ -1023,6 +1025,9 @@ class Runner:
                 "fields": list(TEL_FIELDS), "cable": cable_summary(arrays.get("cable"))}
         if pump is not None:
             meta["pump"] = pump
+        if self.parameters:
+            from .dataset import apply_parameters
+            apply_parameters(meta, self.parameters, "entered in the Experiments tab")
         self.saved.append(meta)
         self.last_saved = meta
         self.last_arrays = arrays

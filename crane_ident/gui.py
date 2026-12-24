@@ -28,7 +28,7 @@ from .experiments import COL, Runner, initial_angle, load_protocol
 from .hw import CHAT_SAC_ROOT, IGOR_ROOT, resolve_config_path
 from .rig import MODES, ProcessRig
 from .settings import RUNS_DIR, Calibration, load_settings, save_settings
-from .dataset import ANALYSIS_DIR, analysis_dir, data_folder, latest_run
+from .dataset import ANALYSIS_DIR, PARAMETERS, analysis_dir, data_folder, latest_run, recording_parameters
 from .results_viewer import ResultsViewer, default_roots
 from .settings_form import SettingsForm
 from .hardware_form import HardwareConfigForm, read_config, set_hoist_reference
@@ -534,6 +534,26 @@ class MainWindow(QtWidgets.QMainWindow):
         for b in (b_new, b_cont, b_prot):
             srow.addWidget(b)
         lay.addLayout(srow)
+        prow = QtWidgets.QHBoxLayout()
+        self.param_edit: dict[str, QtWidgets.QDoubleSpinBox] = {}
+        for key, text, decimals, step, top, tip in (
+                ("load_mass_kg", "Mass", 3, 0.05, 1000.0, "Load mass."),
+                ("cable_length_m", "Length", 4, 0.005, 10.0,
+                 "Length from the pivot to the load. Not set: the length the hoist sensor measures, if there is one.")):
+            e = QtWidgets.QDoubleSpinBox()
+            e.setRange(0.0, top)
+            e.setDecimals(decimals)
+            e.setSingleStep(step)
+            e.setSuffix(f" {PARAMETERS[key][1]}")
+            e.setSpecialValueText("not set")
+            e.setKeyboardTracking(False)          # a half-typed number is never saved with a recording
+            e.setToolTip(tip + " Saved with every recording from now on; recordings already made are changed in "
+                               "igor_gui.py, Data tab (Set session parameters).")
+            e.valueChanged.connect(self._parameters_changed)
+            self.param_edit[key] = e
+            prow.addWidget(QtWidgets.QLabel(text))
+            prow.addWidget(e, 1)
+        lay.addLayout(prow)
         self.tree = QtWidgets.QTreeWidget()
         self.tree.setHeaderLabels(["Experiment", "Split", "θ0", "Excitation", "Done"])
         self.tree.setRootIsDecorated(False)
@@ -699,6 +719,7 @@ class MainWindow(QtWidgets.QMainWindow):
                              session_dir=self.session_dir, sim_operator=self.sim_op.isChecked() and self._backend() == "sim",
                              log=self.log, auto_advance=self.auto_adv.isChecked(), background=True)
         self.runner.on_saved = self._on_saved
+        self._parameters_changed()
         self.backend.setEnabled(False)
         self._refresh_calibration()
         self.status = {"mode": "disconnected"}
@@ -837,7 +858,30 @@ class MainWindow(QtWidgets.QMainWindow):
             self.runner.session_dir = self.session_dir
             self.runner.saved = saved
         self.session_label.setText(f"Session: {self.session_dir.name} ({len(saved)} records)")
+        if saved:
+            self._show_parameters(sorted(saved, key=lambda m: str(m.get("saved_utc") or ""))[-1])
         self._refresh_tree()
+
+    def _parameters_changed(self, *_):
+        """Mass and length of the Experiments tab, for the recordings saved from now on (0: not set)."""
+        if self.runner:
+            self.runner.parameters = {k: e.value() for k, e in self.param_edit.items() if e.value() > 0}
+
+    def _show_parameters(self, meta: dict):
+        """Fill in the mass and length entered for ``meta`` (a recording); what was not entered stays as it is."""
+        par = recording_parameters(meta)
+        if "set_by_hand" not in (meta.get("cable") or {}):       # measured by the hoist, not entered
+            par["cable_length_m"] = None
+        for key, e in self.param_edit.items():
+            if par.get(key):
+                e.setValue(float(par[key]))
+
+    def _check_parameters(self):
+        missing = [PARAMETERS[k][0].split(" (")[0].lower() for k, e in self.param_edit.items() if e.value() <= 0
+                   and not (k == "cable_length_m" and (self.status or {}).get("cable") is not None)]
+        if missing:
+            self.log(f"Note: {' and '.join(missing)} not set, so not saved with the recordings (fields above the "
+                     "experiment list)")
 
     def _choose_protocol(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Protocol", str(IGOR_ROOT / "protocols"), "YAML (*.yaml)")
@@ -851,6 +895,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self._rig_ready():
             return
         if self.runner.start():
+            self._check_parameters()
             self.session_dir = self.runner.session_dir
             self.session_label.setText(f"Session: {self.session_dir.name}")
 
@@ -860,6 +905,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ids = {it.data(0, QtCore.Qt.UserRole) for it in self.tree.selectedItems()}
         items = [it for it in self.runner.items(only_enabled=False) if it[0]["id"] in ids]
         if items and self.runner.start(items):
+            self._check_parameters()
             self.session_dir = self.runner.session_dir
             self.session_label.setText(f"Session: {self.session_dir.name}")
 

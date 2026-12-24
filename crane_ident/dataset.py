@@ -437,6 +437,36 @@ def _cable_entry(old: dict | None, length_m: float | None, stamp: dict) -> dict 
     return {"length_m": L, "start_m": L, "min_m": L, "max_m": L, "measured": measured, "set_by_hand": stamp}
 
 
+def apply_parameters(meta: dict, values: dict, note: str = "", time: str | None = None) -> None:
+    """Set physical parameters (``PARAMETERS``) in the metadata of one recording, in place: only the keys in
+    ``values`` change, a value of None clears it. See ``set_session_parameters``."""
+    from datetime import datetime
+    unknown = set(values) - set(PARAMETERS)
+    if unknown:
+        raise ValueError(f"unknown parameters {sorted(unknown)} (known: {sorted(PARAMETERS)})")
+    stamp = {"time": time or datetime.now().isoformat(timespec="seconds"), "note": note}
+    if "cable_length_m" in values:
+        meta["cable"] = _cable_entry(meta.get("cable") or None, values["cable_length_m"], stamp)
+    par = dict(meta.get("parameters") or {})
+    changed = False
+    for k, v in values.items():
+        if k == "cable_length_m":
+            continue
+        v = None if v is None or v == "" else PARAMETERS[k][2](v)
+        if par.get(k) != v:
+            changed = True
+            if v is None:
+                par.pop(k, None)
+            else:
+                par[k] = v
+    if changed:
+        par["set_by_hand"] = stamp
+    if any(k != "set_by_hand" for k in par):
+        meta["parameters"] = par
+    else:
+        meta.pop("parameters", None)
+
+
 def set_session_parameters(folder: str | Path, values: dict, note: str = "") -> list[Path]:
     """Set physical parameters (``PARAMETERS``) of every recording in ``folder``: only the keys in ``values``
     change, a value of None clears it. The cable length the hoist sensor measured is kept as ``cable["measured"]``
@@ -447,32 +477,12 @@ def set_session_parameters(folder: str | Path, values: dict, note: str = "") -> 
     unknown = set(values) - set(PARAMETERS)
     if unknown:
         raise ValueError(f"unknown parameters {sorted(unknown)} (known: {sorted(PARAMETERS)})")
-    stamp = {"time": datetime.now().isoformat(timespec="seconds"), "note": note}
+    now = datetime.now().isoformat(timespec="seconds")
     written = []
     for f in recording_files(folder):
         meta = json.loads(f.read_text(encoding="utf-8"))
         before = json.dumps(meta, sort_keys=True)
-        if "cable_length_m" in values:
-            meta["cable"] = _cable_entry(meta.get("cable") or None, values["cable_length_m"], stamp)
-        par = dict(meta.get("parameters") or {})
-        changed = False
-        for k, v in values.items():
-            if k == "cable_length_m":
-                continue
-            v = None if v is None or v == "" else PARAMETERS[k][2](v)
-            if par.get(k) != v:
-                changed = True
-                if v is None:
-                    par.pop(k, None)
-                else:
-                    par[k] = v
-        if changed:
-            par["set_by_hand"] = stamp
-        keys = [k for k in par if k != "set_by_hand"]
-        if keys:
-            meta["parameters"] = par
-        else:
-            meta.pop("parameters", None)
+        apply_parameters(meta, values, note, now)
         if json.dumps(meta, sort_keys=True) == before:
             continue
         f.write_text(json.dumps(meta, indent=1), encoding="utf-8")
@@ -505,7 +515,7 @@ def estimate_l_eff(records: list[Record], max_deg: float = 6.0, log=print) -> di
             "fits": fits}
 
 
-__all__ = ["ANALYSIS_DIR", "FIX_SUFFIX", "FREE_TAIL_KINDS", "excitation_end_time", "startup_end_time", "free_decay_part", "OUTPUT_DIRS", "PrepConfig", "RUN_STAMP", "acceleration", "analysis_dir",
+__all__ = ["ANALYSIS_DIR", "FIX_SUFFIX", "FREE_TAIL_KINDS", "excitation_end_time", "startup_end_time", "free_decay_part", "OUTPUT_DIRS", "PrepConfig", "RUN_STAMP", "acceleration", "analysis_dir", "apply_parameters",
            "data_folder", "estimate_l_eff", "latest_run", "run_dir", "run_dirs", "run_stamp",
            "find_runs", "load_records", "load_run", "moving_start", "recording_files", "release_angle", "release_index",
            "PARAMETERS", "recording_parameters", "session_cable", "session_parameters", "session_theta_signs",

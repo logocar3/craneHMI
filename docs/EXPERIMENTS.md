@@ -176,6 +176,11 @@ transport pulse, three times each (about 25 min for a pole with low friction). L
 in the Experiments tab and keep *Auto-advance* ticked. When the GUI asks to stop the pole, leave it: the
 campaign goes on when the swing has died out. A fault still pauses the campaign.
 
+**Mass and length.** Enter the load mass and the length (pivot to load) above the experiment list before you
+start; both are saved with every recording from then on (`parameters.load_mass_kg`, `cable.length_m`). An
+entered length replaces the one the hoist sensor measured, which is kept as `cable.measured`. Recordings
+already made are changed in the Data tab of `igor_gui.py`.
+
 ### What the operator sees and does
 
 1. **Moving.** The cart goes to the start position and holds there.
