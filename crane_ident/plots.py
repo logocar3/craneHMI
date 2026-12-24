@@ -64,6 +64,14 @@ def _save(fig, out: Path, name: str) -> list[str]:
 
 
 def style_for(name: str, selected_K: int | None = None) -> dict:
+    from .identify import INERTIA_SUFFIX, split_lfit
+    base, lfit = split_lfit(name)
+    if lfit:
+        st = style_for(base, selected_K)
+        inertia = name.endswith(INERTIA_SUFFIX)
+        st["label"] = st["label"].replace(" (selected)", "") + (" + J(L, m)" if inertia else " + l fit")
+        st["ls"] = "-." if inertia else ":"
+        return st
     if name.startswith("tsnf_learned"):
         st = dict(STYLE["tsnf_learned"])
         st["label"] = f"PI-TS, K={name.split('K')[-1]}" + (" (selected)" if selected_K and
@@ -280,7 +288,7 @@ def fig_data_overview(records: Sequence[Record], out: Path) -> list[str]:
         if r.group not in seen:
             seen.add(r.group)
             chosen.append(r)
-    kinds = ["free_decay", "multisine", "pulse"]
+    kinds = ["free_decay", "multisine", "pulse", "pump"]
     picks = [next((r for r in chosen if r.kind == k), None) for k in kinds]
     picks = [p for p in picks if p is not None]
     fig, axes = plt.subplots(2, len(picks), figsize=(7.16, 3.0), squeeze=False, sharex="col")

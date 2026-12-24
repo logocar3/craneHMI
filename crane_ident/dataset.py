@@ -36,7 +36,9 @@ import numpy as np
 
 from .model import Record
 
-KIND = {"hold": "free_decay", "multisine": "multisine", "pulse": "pulse"}
+KIND = {"hold": "free_decay", "multisine": "multisine", "pulse": "pulse", "pump": "pump"}
+# record kinds whose free decay after the excitation also counts as a free decay (length and decay fits)
+FREE_TAIL_KINDS = ("pump",)
 ANALYSIS_DIR = "results"        # analysis outputs live in <data folder>/results/<name>_<time>
 OUTPUT_DIRS = (ANALYSIS_DIR, "analysis")   # output folders, never recordings ("analysis": the former name)
 
@@ -222,6 +224,11 @@ def to_record(run: dict, cfg: PrepConfig = PrepConfig(), theta_sign: float = 1.0
         i0 = (i0 - phase) // k
     _, v_u, a_u = derivatives(s_u, dt, filt["s"])
     n = min(len(grid) - i0, int(round(cfg.max_seconds / dt)) + 1)
+    t_free = excitation_end_time(meta, d)
+    free_from = {"free_from_s": float(t_free - t_rel)} if t_free is not None and t_free > t_rel else {}
+    t_up = startup_end_time(meta, d)
+    if t_up is not None and t_up > t_rel:
+        free_from["startup_end_s"] = float(t_up - t_rel)
     lo = max(0, k0 - cfg.theta0_samples + 1)
     theta0, omega0 = float(np.mean(theta[lo:k0 + 1])), 0.0
     moving = moving_start(meta)
@@ -233,6 +240,8 @@ def to_record(run: dict, cfg: PrepConfig = PrepConfig(), theta_sign: float = 1.0
     rep = int(meta.get("rep", 1))
     name = f"{spec['id']}_r{rep:02d}"
     excitation = spec.get("excitation", {}).get("type", "hold")
+    if excitation == "hold" and (meta.get("plan") or {}).get("startup"):
+        excitation = "pump"         # pumped from rest, then held: the free decay of a pump, not a hand release
     refs = {}
     for key in ("s_ref", "a_ref", "volts"):         # servo references and motor voltage, kept for display only
         if key in d and len(d[key]) == len(ok):
@@ -253,8 +262,73 @@ def to_record(run: dict, cfg: PrepConfig = PrepConfig(), theta_sign: float = 1.0
                        "s_range": [float(s_u[i0:i0 + n].min()), float(s_u[i0:i0 + n].max())],
                        "peak_abs_a": float(np.max(np.abs(a_u[i0:i0 + n]))),
                        "backend": meta.get("backend"), "plan": meta.get("plan", {}),
-                       "cable_length_m": (meta.get("cable") or {}).get("length_m"), **extra})
+                       **recording_parameters(meta), **free_from, **extra})
     return rec
+
+
+def startup_end_time(meta: dict, d) -> float | None:
+    """Telemetry time at which the startup pump of a recording ended (``spec.startup``: the first ``traj`` segment
+    of its program), None without a startup."""
+    if not (meta.get("spec") or {}).get("startup") or not (meta.get("plan") or {}).get("startup"):
+        return None
+    ends = [ev.get("result", {}).get("end_k") for ev in meta.get("events") or []
+            if ev.get("type") == "segment_done" and ev.get("kind") == "traj" and ev.get("tag", "excite") == "excite"
+            and ev.get("index") == 0]
+    if not ends or ends[0] is None or "k" not in d:
+        return None
+    k = np.asarray(d["k"], dtype=float)
+    i = int(np.searchsorted(k, float(ends[0])))
+    return float(np.asarray(d["t"], dtype=float)[min(i, len(k) - 1)])
+
+
+def excitation_end_time(meta: dict, d) -> float | None:
+    """Telemetry time at which the excitation trajectory of a recording ended (the rig's ``segment_done`` event of
+    its ``traj`` segment), None without one."""
+    ends = [ev.get("result", {}).get("end_k") for ev in meta.get("events") or []
+            if ev.get("type") == "segment_done" and ev.get("kind") == "traj" and ev.get("tag", "excite") == "excite"]
+    ends = [k for k in ends if k is not None]
+    if not ends or "k" not in d:
+        return None
+    k = np.asarray(d["k"], dtype=float)
+    i = int(np.searchsorted(k, float(ends[-1])))
+    return float(np.asarray(d["t"], dtype=float)[min(i, len(k) - 1)])
+
+
+def free_decay_part(record: Record, max_deg: float | None = None, min_seconds: float = 3.0) -> Record | None:
+    """The free-decay part of a record: a free decay itself (if it starts at most ``max_deg`` degrees), the free
+    swing after the excitation of a ``FREE_TAIL_KINDS`` record (from where its amplitude has fallen to ``max_deg``,
+    starting in motion), else None. At least ``min_seconds`` long."""
+    if record.kind == "free_decay":
+        return record if max_deg is None or start_amplitude(record) * 180 / math.pi <= max_deg else None
+    t0 = record.meta.get("free_from_s")
+    if record.kind not in FREE_TAIL_KINDS or t0 is None:
+        return None
+    k = int(math.ceil(float(t0) / record.dt))
+    n1 = max(1, int(round(1.5 / record.dt)))           # as start_amplitude: about one period
+    if max_deg is not None:
+        absy = np.abs(record.y[k:])
+        if record.theta_f is not None:      # the starting angle comes from the filtered angle
+            absy = np.maximum(absy, np.abs(record.theta_f[k:]))
+        absy = absy * 180 / math.pi
+        if len(absy) <= n1:
+            return None
+        ok = np.flatnonzero(np.lib.stride_tricks.sliding_window_view(absy, n1).max(axis=1) <= max_deg)
+        if not len(ok):
+            return None
+        k += int(ok[0])
+    if (record.n - k) * record.dt < min_seconds:
+        return None
+    theta0 = float(record.theta_f[k] if record.theta_f is not None else record.y[k])
+    if record.omega_f is not None:
+        omega0 = float(record.omega_f[k])
+    else:
+        omega0 = float((record.y[min(k + 1, record.n - 1)] - record.y[max(k - 1, 0)]) / (2 * record.dt))
+    cut = {f: getattr(record, f)[k:].copy() for f in ("s", "s_ref", "a_ref", "theta_f", "omega_f", "alpha_f", "v", "u")
+           if getattr(record, f) is not None}
+    return Record(name=f"{record.name}_free", split=record.split, dt=record.dt, a=record.a[k:].copy(),
+                  y=record.y[k:].copy(), theta0=theta0, omega0=omega0 if omega0 != 0.0 else 1e-12, kind="free_decay",
+                  group=record.group, meta={**record.meta, "free_part_of": record.name, "free_from_s": k * record.dt},
+                  **cut)
 
 
 def session_theta_signs(runs_by_session: dict[str, list[dict]], cfg: PrepConfig = PrepConfig(),
@@ -308,12 +382,118 @@ def load_records(paths: Iterable[str | Path], cfg: PrepConfig = PrepConfig(), lo
     return records
 
 
+def recording_files(folder: str | Path) -> list[Path]:
+    """The recordings directly in ``folder`` (``<name>.json`` with its ``.npz``, any status)."""
+    out = []
+    for f in sorted(Path(folder).glob("*.json")):
+        if f.name == "session.json" or not f.with_suffix(".npz").is_file():
+            continue
+        try:
+            if "spec" in json.loads(f.read_text(encoding="utf-8")):
+                out.append(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+    return out
+
+
+# Physical parameters of a session, set by hand in the Data tab for every recording of a session (stored in each
+# recording's JSON; the recorded signals never change). key: (label, unit, kind)
+PARAMETERS = {
+    "cable_length_m": ("Cable length (pivot to load)", "m", float),
+    "pendulum_length_m": ("Pendulum length l (equivalent)", "m", float),
+    "load_mass_kg": ("Load mass", "kg", float),
+    "load": ("Load (description)", "", str),
+}
+
+
+def recording_parameters(meta: dict) -> dict:
+    """The physical parameters of one recording (``PARAMETERS``; None where not set). The cable length is the one
+    the hoist sensor measured unless it was set by hand."""
+    par = meta.get("parameters") or {}
+    out = {k: par.get(k) for k in PARAMETERS if k != "cable_length_m"}
+    out["cable_length_m"] = (meta.get("cable") or {}).get("length_m")
+    return out
+
+
+def session_parameters(folder: str | Path) -> list[dict]:
+    """``recording_parameters`` of every recording in ``folder``."""
+    return [recording_parameters(json.loads(f.read_text(encoding="utf-8"))) for f in recording_files(folder)]
+
+
+def session_cable(folder: str | Path) -> list[float | None]:
+    """Cable length [m] of every recording in ``folder`` (None where none was recorded or set)."""
+    return [p["cable_length_m"] for p in session_parameters(folder)]
+
+
+def _cable_entry(old: dict | None, length_m: float | None, stamp: dict) -> dict | None:
+    """The new ``cable`` entry: ``length_m`` set by hand (the sensor's measurement kept as ``measured``), or (None)
+    back to the measurement."""
+    measured = old.get("measured") if old and "set_by_hand" in old else old
+    if length_m is None:
+        return measured
+    if old and "set_by_hand" in old and old.get("length_m") == float(length_m):
+        return old                                          # unchanged: keep its time and note
+    L = float(length_m)
+    return {"length_m": L, "start_m": L, "min_m": L, "max_m": L, "measured": measured, "set_by_hand": stamp}
+
+
+def set_session_parameters(folder: str | Path, values: dict, note: str = "") -> list[Path]:
+    """Set physical parameters (``PARAMETERS``) of every recording in ``folder``: only the keys in ``values``
+    change, a value of None clears it. The cable length the hoist sensor measured is kept as ``cable["measured"]``
+    and comes back when the cable length is cleared. Each change is stamped with the time and ``note``
+    (``parameters["set_by_hand"]``, ``cable["set_by_hand"]``). Only the JSON metadata changes, never the recorded
+    signals. Returns the files written."""
+    from datetime import datetime
+    unknown = set(values) - set(PARAMETERS)
+    if unknown:
+        raise ValueError(f"unknown parameters {sorted(unknown)} (known: {sorted(PARAMETERS)})")
+    stamp = {"time": datetime.now().isoformat(timespec="seconds"), "note": note}
+    written = []
+    for f in recording_files(folder):
+        meta = json.loads(f.read_text(encoding="utf-8"))
+        before = json.dumps(meta, sort_keys=True)
+        if "cable_length_m" in values:
+            meta["cable"] = _cable_entry(meta.get("cable") or None, values["cable_length_m"], stamp)
+        par = dict(meta.get("parameters") or {})
+        changed = False
+        for k, v in values.items():
+            if k == "cable_length_m":
+                continue
+            v = None if v is None or v == "" else PARAMETERS[k][2](v)
+            if par.get(k) != v:
+                changed = True
+                if v is None:
+                    par.pop(k, None)
+                else:
+                    par[k] = v
+        if changed:
+            par["set_by_hand"] = stamp
+        keys = [k for k in par if k != "set_by_hand"]
+        if keys:
+            meta["parameters"] = par
+        else:
+            meta.pop("parameters", None)
+        if json.dumps(meta, sort_keys=True) == before:
+            continue
+        f.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        written.append(f)
+    return written
+
+
+def set_cable_length(folder: str | Path, length_m: float | None, note: str = "") -> list[Path]:
+    """Cable length of every recording in ``folder`` (None: back to the measured value); see
+    ``set_session_parameters``."""
+    return set_session_parameters(folder, {"cable_length_m": length_m}, note)
+
+
 def estimate_l_eff(records: list[Record], max_deg: float = 6.0, log=print) -> dict:
-    """Equivalent pendulum length l = g / omega_n0^2 from small-amplitude ID free decays."""
+    """Equivalent pendulum length l = g / omega_n0^2 from small-amplitude ID free decays (and the free decays after
+    the pumps, ``free_decay_part``)."""
     from .identify import fit_damped_sine
     fits = []
     for r in records:
-        if r.split == "id" and r.kind == "free_decay" and start_amplitude(r) * 180 / math.pi <= max_deg:
+        r = free_decay_part(r, max_deg) if r.split == "id" else None
+        if r is not None:
             try:
                 fits.append({"record": r.name, **fit_damped_sine(r)})
             except Exception as error:   # noqa: BLE001
@@ -325,7 +505,9 @@ def estimate_l_eff(records: list[Record], max_deg: float = 6.0, log=print) -> di
             "fits": fits}
 
 
-__all__ = ["ANALYSIS_DIR", "FIX_SUFFIX", "OUTPUT_DIRS", "PrepConfig", "RUN_STAMP", "acceleration", "analysis_dir",
+__all__ = ["ANALYSIS_DIR", "FIX_SUFFIX", "FREE_TAIL_KINDS", "excitation_end_time", "startup_end_time", "free_decay_part", "OUTPUT_DIRS", "PrepConfig", "RUN_STAMP", "acceleration", "analysis_dir",
            "data_folder", "estimate_l_eff", "latest_run", "run_dir", "run_dirs", "run_stamp",
-           "find_runs", "load_records", "load_run", "moving_start", "release_angle", "release_index", "session_theta_signs",
+           "find_runs", "load_records", "load_run", "moving_start", "recording_files", "release_angle", "release_index",
+           "PARAMETERS", "recording_parameters", "session_cable", "session_parameters", "session_theta_signs",
+           "set_cable_length", "set_session_parameters",
            "start_amplitude", "to_record"]

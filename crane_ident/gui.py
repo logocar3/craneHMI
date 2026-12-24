@@ -633,7 +633,10 @@ class MainWindow(QtWidgets.QMainWindow):
         for spec in self.protocol["experiments"]:
             th = initial_angle(spec)
             ex = spec.get("excitation", {})
-            it = QtWidgets.QTreeWidgetItem([spec["id"], spec.get("split", ""), "rest" if th is None else f"{th:+.0f}°",
+            up = spec.get("startup") if isinstance(spec.get("startup"), dict) else None
+            start_txt = (f"pump ~{float(up.get('target_deg', 15)):.0f}°" if up else
+                         "rest" if th is None else f"{th:+.0f}°")
+            it = QtWidgets.QTreeWidgetItem([spec["id"], spec.get("split", ""), start_txt,
                                             ex.get("type", "") + (f" {ex.get('signal')}" if ex.get("signal") else ""),
                                             f"{done.get(spec['id'], 0)}/{spec.get('repeats', 1)}"])
             it.setToolTip(0, spec.get("title", ""))

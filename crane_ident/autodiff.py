@@ -386,7 +386,7 @@ def simulate_jacobian(law, p, batch, plant):
     n = p.size
     ev = law.evaluator(Dual.seed(p))
     E, N, S = batch.E, batch.N, batch.substeps
-    gl, il = plant.g / plant.l, 1.0 / plant.l
+    il = plant.inv_length(batch)                # a float, or (E,) with an inertia function
     h = batch.dt / S
     h2, h6 = 0.5 * h, h / 6.0
     # State values (1, E) and tangents (1, E, n). The damping law runs on duals (automatic differentiation of
@@ -400,15 +400,36 @@ def simulate_jacobian(law, p, batch, plant):
     d = ev.d
     sin, cos = np.sin, np.cos
     linear = plant.linear
+    # LengthFitLaw: 1/l = (1/l0) (l0/l), l0/l a dual of the parameters; its tangent adds d theta''/d(1/l) d(1/l)/dp
+    inv = getattr(ev, "inv_length", None)
+    il_g = None
+    inertia = getattr(ev, "inertia", None)     # InertiaLaw: 1/l = m L / (k m L^2 + n) per record, a dual (1, E)
+    if inertia is not None:
+        from .model import inertia_inv_length
+        ild = inertia_inv_length(*inertia, batch, plant)
+        il, il_g = ild.v, ild.g
+    if inv is not None:
+        g0 = np.asarray(il, dtype=float)[..., None] * inv.g             # (1, 1 or E, n)
+        il_g = g0 if il_g is None else il_g * inv.v[..., None] + g0
+        il = il * inv.v
+    gl = plant.g * il
+    gl_t = np.asarray(gl, dtype=float)[..., None]   # g/l against the tangents (1, E, n): l may differ per record
+    g_ = plant.g
 
     def f(t_v, t_g, o_v, o_g, a_):
         """theta'' and its tangent."""
         dd = d(Dual(o_v, o_g))
         if linear:
-            return -gl * t_v - dd.v - il * a_, -gl * t_g - dd.g
+            v, gr = -gl * t_v - dd.v - il * a_, -gl_t * t_g - dd.g
+            if il_g is not None:
+                gr = gr + (-g_ * t_v - a_)[..., None] * il_g
+            return v, gr
         s_, c_ = sin(t_v), cos(t_v)
         ia = il * a_
-        return -gl * s_ - dd.v - ia * c_, (ia * s_ - gl * c_)[..., None] * t_g - dd.g
+        gr = (ia * s_ - gl * c_)[..., None] * t_g - dd.g
+        if il_g is not None:
+            gr = gr + (-g_ * s_ - a_ * c_)[..., None] * il_g
+        return -gl * s_ - dd.v - ia * c_, gr
 
     with np.errstate(over="ignore", invalid="ignore"):
         for k in range(N - 1):

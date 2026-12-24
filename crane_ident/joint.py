@@ -212,7 +212,7 @@ def _contiguous(mask: np.ndarray) -> list[tuple[int, int]]:
 def run_records(run: dict, prep: JointPrep = JointPrep(), *, theta_sign: float = 1.0, session: int = 0,
                 session_name: str = "") -> list[JointRecord]:
     """Joint records of one recording (``dataset.load_run`` output)."""
-    from .dataset import release_index
+    from .dataset import recording_parameters, release_index
     meta, d = run["meta"], run["data"]
     spec = meta["spec"]
     split = spec.get("split")
@@ -291,7 +291,8 @@ def run_records(run: dict, prep: JointPrep = JointPrep(), *, theta_sign: float =
             session=session, kind=excitation, group=spec["id"],
             deriv={k: v[sl].copy() for k, v in deriv_full.items()},
             meta={"file": meta.get("file"), "session": session_name, "title": spec.get("title", ""), "rep": rep,
-                  "k0": int(k0), "theta_sign": theta_sign, "settings_servo": sv})
+                  "k0": int(k0), "theta_sign": theta_sign, "settings_servo": sv,
+                  **recording_parameters(meta)})
 
     out = []
     if split in ("id", "val", "test"):
@@ -1352,7 +1353,9 @@ def identify_joint(records: Sequence[JointRecord], cfg: JointConfig, *, n_sessio
            "stage1": stage1_json(s1), "models": models, "selection": selection,
            "records": [{"name": r.name, "split": r.split, "group": r.group, "kind": r.kind, "n": r.n, "dt": r.dt,
                         "session": r.meta.get("session"), "title": r.meta.get("title", ""),
-                        "theta0_deg": r.x0[2] * DEG} for r in records],
+                        "theta0_deg": r.x0[2] * DEG, "cable_length_m": r.meta.get("cable_length_m"),
+                        "load_mass_kg": r.meta.get("load_mass_kg"), "pendulum_length_m": r.meta.get("pendulum_length_m")}
+                       for r in records],
            "seconds": time.perf_counter() - t_start}
     log(f"Joint identification finished in {_fmt_time(res['seconds'])}")
     res["_predictions"] = preds
@@ -1458,6 +1461,8 @@ def save_joint(res: dict, records: Sequence[JointRecord], out: Path, log=print) 
         for rn, (s_, t_, u_) in pr.items():
             arrays[f"{name}_s|{rn}"], arrays[f"{name}_theta|{rn}"], arrays[f"{name}_u|{rn}"] = s_, t_, u_
     np.savez_compressed(out / "joint_predictions.npz", **arrays)
+    from .model_store import export_joint
+    export_joint(res, out)                  # models/<name>.json: every model, loadable on its own (Transfer tab)
     files = plot_joint(res, records, preds, out / "figures")
     (out / "SUMMARY.md").write_text(summary_text(res), encoding="utf-8")
     res["_predictions"] = preds

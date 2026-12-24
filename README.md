@@ -80,6 +80,18 @@ analysis of all their recordings; `--group per-folder` runs a separate analysis 
    finishes) or `results_gui.py` shows the saved results interactively. Tick models in the table to
    compare their predictions on any record, their damping laws, memberships and per-record errors.
    Right-click a plot to export it, or to open it (or all plots of its panel) in a new maximised window to zoom in over the whole display (every plot of every tab).
+   Every analysis saves each model as `models/<name>.json` in its run folder (law, parameters, physical constants,
+   preparation of the records), so a model can be loaded again on its own. With `--l-finetune selected` (or
+   `all`) the identification also refits the pendulum length together with the damping law of those models
+   and adds them as `<name>_lfit` with their fitted length. With `--inertia selected` (or `all`) the cable
+   length L and load mass m of every record are inputs and the inertia comes from `J = k·m·L² + n` (k, n fitted
+   with the damping law), so each record gets its own length `l_eq = J/(m·L)`; the models are added as
+   `<name>_J`, and the Transfer tab computes a new session's length from its L and m.
+4b. **Transfer to other data.** The *Transfer* tab of `igor_gui.py` runs saved models on other sessions with
+   changed physical constants (pendulum length as identified, one value, from the cable length, from the
+   session's free decays or as set in the Data tab; load mass, given or per session; how the damping law and
+   the cart friction follow them) and compares them with the measurements, adjusted and as identified (`docs/USER_MANUAL.md`, section 6). *Save comparison* writes
+   `<data folder>/results/transfer_<time>/`.
 5. **Joint cart + swing model (optional).** `analyze.py joint` identifies the cart equation (mass,
    friction with direction and rail-ripple terms, pendulum reaction) together with the swing
    equation from the commanded voltage. The servo is replayed exactly, so every record is simulated in
@@ -102,7 +114,7 @@ analysis of all their recordings; `--group per-folder` runs a separate analysis 
 
 | Path | Content |
 |---|---|
-| `crane_ident/model.py` | Swing equation, damping laws (constant, parametric, PI-TS with triangular or Gaussian memberships — Gaussian widths from the input range or fitted, `--membership` —, neural network, oracle), batched RK4 output-error simulation, Levenberg-Marquardt fit (exact or finite-difference Jacobian, clipped steps), explicit 4K-rule blend |
+| `crane_ident/model.py` | Swing equation, damping laws (constant, parametric, PI-TS with triangular or Gaussian memberships — Gaussian widths from the input range or fitted, `--membership` —, rule consequents linear (first-order TS, default) or constant, `--consequent`, neural network, oracle), batched RK4 output-error simulation, Levenberg-Marquardt fit (exact or finite-difference Jacobian, clipped steps, stopping rule of the PI-TS fits `--ts-stop` objective / step / gradient / iterations with `--ts-stop-tol`, `--ts-stop-patience`, `--ts-max-iter`), explicit 4K-rule blend |
 | `crane_ident/autodiff.py` | Forward-mode automatic differentiation (NumPy dual numbers): exact Jacobian of the RK4 output-error residuals with respect to any damping law's parameters (`--jacobian ad`, the default) |
 | `crane_ident/backprop.py` | Backpropagation through the RK4 simulation (discrete adjoint + reverse-mode tape for the damping laws) and the Adam trainer of the networks: shuffled mini-batches of windows, cosine learning-rate decay, the epoch of the lowest validation loss kept (`--nn-optimizer adam`, `--nn-epochs`, `--nn-batch`, `--nn-lr`, `--nn-patience`) |
 | `crane_ident/identify.py` | All candidate models, three-start knot learning, neural-network damping (`--nn 2-layer` by default: two hidden tanh layers of H = 2, 3, 5 units; `1-layer`; or `none`; three random starts), selection rule for K and H, metrics with 95 % CIs |
@@ -111,7 +123,7 @@ analysis of all their recordings; `--group per-folder` runs a separate analysis 
 | `crane_ident/rig.py` | Real-time controller: stick-slip-robust homing, servo moves and trajectories, breakaway ramps, voltage steps, safety; runs in its own process |
 | `crane_ident/safety.py` | Speed-dependent edge barrier (braking distance + clearance) |
 | `crane_ident/experiments.py`, `detection.py` | Protocol, program builders, operator-guidance state machine, release/end detection, saving |
-| `crane_ident/trajectories.py` | Rail-feasible multisine/pulse references, moves |
+| `crane_ident/trajectories.py` | Rail-feasible multisine/pulse references, moves; resonant pump planning (swing from rest to an approximate angle, as an experiment or as the `startup` of any swing experiment) |
 | `crane_ident/dataset.py` | Recordings → identification records (measured acceleration, release cut; records that start in motion after a fix; angle sign checked per session and negated when recorded with the wrong rig `theta_sign`, `--theta-sign auto|keep`) |
 | `fix_dataset.py`, `crane_ident/fix.py` | Cleaned session copies `<session>_fix`: angle zero per experiment (starting angle, checked against the swing's own zero; software encoder misses pulses), missing or not-near-0 starting angle: previous experiment's offset; start of hand-released experiments (and of those) moved to the first zero crossing; `results/fix/` with table and figures |
 | `crane_ident/friction.py` | Friction maps and suggested servo feed-forward |
@@ -126,6 +138,8 @@ analysis of all their recordings; `--group per-folder` runs a separate analysis 
 | `crane_ident/fix_viewer.py` | Fix tab: the fix report of every `<session>_fix` (offsets, checks, drift, time cut) and each record before/after the fix |
 | `crane_ident/joint_viewer.py` | Results x + φ tab: closed-loop simulation vs. measurement (θ, s, u), friction and damping laws, J per model, per-record errors |
 | `crane_ident/results_viewer.py` | Results tab / `results_gui.py`: model table, predicted vs. measured angle, damping laws, memberships, RMSE vs. K, per-record RMSE |
+| `crane_ident/model_store.py` | Model files: every model of a run as `<run>/models/<name>.json` (written by `analyze.py lab/synthetic/joint`), loading them (or the models of older runs from their results), rebuilding the law / joint model |
+| `crane_ident/transfer.py`, `crane_ident/transfer_viewer.py` | Transfer: saved models on other sessions with changed length, load mass, damping and friction rules (per record), simulated adjusted and as identified, errors per record/split/session, saved comparison; the Transfer tab |
 | `crane_ident/settings_form.py`, `settings_help.py` | Settings tab (one field per setting, tooltips) |
 | `settings/rig_settings.json` | Servo gains, limits, homing, simulator settings (edited in the GUI; applied live) |
 

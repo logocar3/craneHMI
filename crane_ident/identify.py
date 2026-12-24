@@ -9,12 +9,24 @@ Models (names used in results, tables and figures):
 ``local_fitted``        small-angle model with one output-error-fitted constant d
 ``nonlinear_const``     exact gravity / coupling, one fitted constant d
 ``parametric``          exact gravity / coupling, fitted bv w + bq |w| w + bc tanh(w/eps)
-``tsnf_fixed_K{K}``     PI-TS neuro-fuzzy, uniform fixed knots, fitted eta (100 iterations)
-``tsnf_learned_K{K}``   PI-TS neuro-fuzzy, knots and eta fitted from 3 partitions (140 iterations)
+``tsnf_fixed_K{K}``     PI-TS neuro-fuzzy, uniform fixed knots, fitted eta (at most 100 iterations)
+``tsnf_learned_K{K}``   PI-TS neuro-fuzzy, knots and eta fitted from 3 partitions (at most 140 iterations)
 ``nn_H{H}``             same physics, rho_d(|w|) from a tanh network with ``nn_layers`` hidden layers of H
                         units (two layers: H^2 + 4H + 1 parameters; one layer: 3H + 1), best of
                         ``nn_starts`` random starts (140 iterations)
 ======================  =====================================================================
+
+PI-TS rule consequents (``ts_consequent``): ``linear`` (default, first-order TS: rule j has the local line
+eta_j + s_j (|w| - xi_j), K more parameters, ``model.TriangularLaw``) or ``constant`` (zero-order, the manuscript:
+rule j has eta_j). The learned-knot fits start from the fixed-knot fit's values and slopes.
+
+PI-TS stopping (``ts_stop``, ``ts_stop_tol``, ``ts_stop_patience``; ``model.fit_lm``): the TS fits converge in far
+fewer iterations than their limits, so they stop when the relative decrease of J (``objective``), the largest
+parameter step (``step``) or the scaled gradient (``gradient``) stays below ``ts_stop_tol`` for
+``ts_stop_patience`` iterations in a row; ``iterations`` runs every fit to its limit (``max_iter_fixed``,
+``max_iter_joint``). The rule applies to every fit of a PI-TS law (also its lam sweep, length fine-tune and
+inertia refits); the other models keep J's relative decrease below 1e-10 twice. Each fit records its
+``stop_reason``.
 
 Regulariser weight: ``lam`` (absolute, as in the manuscript) or, with ``lam_relative``, ``lam`` times the
 objective J_c of the constant-damping fit, so that the weight of the regulariser does not depend on how many
@@ -31,6 +43,28 @@ RMSE.
 Selection (Section IV-C): smallest K whose mean validation RMSE of the learned-knot model is at
 most ``selection_tolerance`` times the lowest one. The network size H is selected by the same rule
 (``nn_selection``), so the two learned damping models are compared at their validated sizes.
+
+Length fine-tune (``l_finetune``, optional, after the selection): the length ``l`` calibrated from the small free
+decays is kept for the fits above. With ``l_finetune`` = ``selected`` (the selected PI-TS and network) or ``all``
+(every fitted model) each of those models is refitted with ``l`` as one more parameter, together with its damping
+parameters, from the fitted law and the calibrated ``l`` (``model.LengthFitLaw``: ``l`` within ``l / (1 + span)``
+... ``l (1 + span)``, ``l_finetune_iter`` iterations, the model's own regulariser weight). The result is a new
+model ``<name>_lfit`` (``LFIT_SUFFIX``) with the damping law refitted and the plant at the fitted length, evaluated
+like the others; ``results['l_finetune']`` lists the lengths. The selection is not changed by it.
+
+Inertia function (``inertia``, optional, after the selection and the length fine-tune): the swing equation divided
+by the moment of inertia, ``theta'' = -(m g L / J) sin(theta) - (m a L / J) cos(theta) - d``, with the cable length
+``L`` and the load mass ``m`` of every record taken as measured (the session parameters of the Data tab) and the
+inertia from the linear function ``J = k m L^2 + n`` (``model.InertiaLaw``, ``Plant.inertia_k``): ``k`` (1 for a
+point mass) and ``n`` [kg m^2] (hook, sensor, cable: inertia that does not scale with the load) are fitted together
+with the damping law, so every record gets its own equivalent length ``l_eq = J / (m L)``. With ``inertia`` =
+``selected`` (the parametric law, the selected PI-TS and network) or ``all`` each of those models is refitted from
+its fit with ``k = l / L`` and ``n = 0`` (``k`` within a factor ``1 + inertia_span``, ``inertia_iter``
+iterations). The id records need at least two different (L, m) to separate ``k`` from ``n``; with one, ``n`` stays
+0 and only ``k`` is fitted. Records without a cable length keep the calibrated ``l``; records without a mass use
+the median mass of the others (1 kg when none has one: ``n`` is then per kg of load). The result is a model
+``<name>_J`` (``INERTIA_SUFFIX``) whose plant carries ``inertia_k``, ``inertia_n`` and ``mass``;
+``results['inertia']`` lists them with the equivalent length of every measured (L, m).
 """
 from __future__ import annotations
 
@@ -45,9 +79,10 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from .dataset import release_angle, start_amplitude
-from .model import (DEG, Batch, ConstantLaw, GaussianLaw, Law, NeuralLaw, Objective, OracleLaw, ParametricLaw,
-                    Plant, Record, TriangularLaw, fit_lm, predict, rmse_deg, sensitivity_indicator, window_records,
+from .dataset import free_decay_part, release_angle, start_amplitude
+from .model import (DEG, Batch, ConstantLaw, GaussianLaw, InertiaLaw, Law, LengthFitLaw, NeuralLaw, Objective, OracleLaw,
+                    ParametricLaw, Plant, Record, TriangularLaw, fit_lm, predict, record_geometry, rmse_deg,
+                    sensitivity_indicator, window_records,
                     window_rmse_deg)
 
 
@@ -62,6 +97,15 @@ class IdentConfig:
     # memberships of the PI-TS laws: "triangular" (eqs. (10)-(12)), "gaussian" (normalised Gaussians, widths from
     # the input range and kept), "gaussian-learned" (normalised Gaussians, widths fitted with eta and the knots)
     ts_membership: str = "triangular"
+    # rule consequents of the PI-TS laws: "linear" (first-order TS: rule j has the local line eta_j + s_j (z - xi_j),
+    # K more parameters) or "constant" (zero-order TS: rule j has eta_j, eq. (12))
+    ts_consequent: str = "linear"
+    # stopping of the PI-TS fits (model.fit_lm), besides the iteration limits: "objective" (relative decrease of J
+    # below ts_stop_tol), "step" (largest parameter change below ts_stop_tol), "gradient" (scaled gradient below
+    # ts_stop_tol), each ts_stop_patience accepted iterations in a row; "iterations": only the iteration limits
+    ts_stop: str = "objective"
+    ts_stop_tol: float = 1e-6
+    ts_stop_patience: int = 3
     lam: float = 1e-4
     # True: the regulariser weight is lam * J_c, J_c the objective of the constant-damping fit (stage 1), so
     # lam keeps its meaning whatever the residual level (sigma normalises to the sensor noise, but lab model
@@ -105,6 +149,16 @@ class IdentConfig:
     seed: int = 0
     progress_seconds: float = 20.0          # a running fit reports its iteration this often (0 = never)
     filter: dict | None = None              # derivative filters {"theta", "s"} (filters.py); None: Savitzky-Golay 21/3
+    # length fine-tune after the identification: "none", "selected" (selected PI-TS and network) or "all" (every
+    # fitted model): l fitted together with the damping parameters, l within l / (1 + span) ... l (1 + span)
+    l_finetune: str = "none"
+    l_finetune_span: float = 0.5
+    l_finetune_iter: int = 60
+    # inertia function after the identification: "none", "selected" (parametric, selected PI-TS and network) or
+    # "all": J = k m L^2 + n fitted with the damping law, L and m measured per record, k within k0 / (1 + span) ...
+    inertia: str = "none"
+    inertia_span: float = 0.5
+    inertia_iter: int = 60
 
     def to_dict(self):
         return asdict(self)
@@ -156,11 +210,43 @@ def fit_damped_sine(record: Record, max_seconds: float = 15.0) -> dict[str, floa
             "mean_amplitude_deg": float(amp * DEG), "rmse_deg": float(np.sqrt(np.mean(sol.fun ** 2)) * DEG)}
 
 
+LFIT_SUFFIX = "_lfit"
+INERTIA_SUFFIX = "_J"
+L_FINETUNE = ("none", "selected", "all")
+INERTIA_MODES = L_FINETUNE
+
+
+def split_lfit(name: str) -> tuple[str, bool]:
+    """(the model name without ``LFIT_SUFFIX`` or ``INERTIA_SUFFIX``, whether it had one): ``tsnf_learned_K7_lfit``
+    -> (``tsnf_learned_K7``, True). The base name gives the family, K or H of a refitted model; ``variant_label``
+    tells the two refits apart."""
+    for suffix in (LFIT_SUFFIX, INERTIA_SUFFIX):
+        if name.endswith(suffix):
+            return name[:-len(suffix)], True
+    return name, False
+
+
+def variant_label(name: str, entry: dict | None = None) -> str:
+    """Label suffix of a refitted model (``split_lfit``): " + l fit (0.4513 m)", " + J(L, m)"; "" for others."""
+    plant = (entry or {}).get("plant") or {}
+    if name.endswith(INERTIA_SUFFIX):
+        k, n = plant.get("inertia_k"), plant.get("inertia_n")
+        return " + J(L, m)" + (f" (k = {k:.3f}, n = {n:.2e})" if k is not None and n is not None else "")
+    if name.endswith(LFIT_SUFFIX):
+        l = plant.get("l")
+        return " + l fit" + (f" ({l:.4f} m)" if l else "")
+    return ""
+
+
 # ----------------------------------------------------------------------------------------------
 # Jobs (top level so they can run in worker processes)
 # ----------------------------------------------------------------------------------------------
 def _make_law(spec: dict) -> Law:
     kind = spec["kind"]
+    if kind == "length":
+        return LengthFitLaw(_make_law(spec["inner"]), spec["l0"], spec["span"])
+    if kind == "inertia":
+        return InertiaLaw(_make_law(spec["inner"]), spec["k0"], spec["x_ref"], spec["span"], spec["fit_n"])
     if kind == "constant":
         return ConstantLaw(spec["dmin"], spec["dmax"])
     if kind == "parametric":
@@ -172,11 +258,13 @@ def _make_law(spec: dict) -> Law:
         if mf in ("gaussian", "gaussian-learned"):
             return GaussianLaw(spec["K"], spec["Omega"], learn_knots=spec["learn"], knots=spec.get("knots"),
                                dmin=spec["dmin"], dmax=spec["dmax"], delta=spec["delta"],
-                               learn_width=mf == "gaussian-learned", width=spec.get("width"))
+                               learn_width=mf == "gaussian-learned", width=spec.get("width"),
+                               consequent=spec.get("consequent", "constant"))
         if mf != "triangular":
             raise ValueError(f"unknown membership {mf!r} (triangular, gaussian, gaussian-learned)")
         return TriangularLaw(spec["K"], spec["Omega"], learn_knots=spec["learn"], knots=spec.get("knots"),
-                             dmin=spec["dmin"], dmax=spec["dmax"], delta=spec["delta"])
+                             dmin=spec["dmin"], dmax=spec["dmax"], delta=spec["delta"],
+                             consequent=spec.get("consequent", "constant"))
     if kind == "neural":
         return NeuralLaw(spec["H"], spec["Omega"], dmin=spec["dmin"], dmax=spec["dmax"],
                          layers=int(spec.get("layers", 1)))
@@ -192,7 +280,8 @@ def law_from_result(entry: dict, cfg: dict) -> Law | None:
             mf = "gaussian-learned" if lawd.get("learn_width") else "gaussian"
         return _make_law({"kind": "triangular", "K": lawd["K"], "Omega": lawd["Omega"], "learn": lawd["learn_knots"],
                           "dmin": cfg["dmin"], "dmax": cfg["dmax"], "delta": cfg["delta"], "knots": lawd["xi"],
-                          "membership": mf, "width": lawd.get("width0")})
+                          "membership": mf, "width": lawd.get("width0"),
+                          "consequent": lawd.get("consequent", "constant")})
     if "w1" in lawd:
         return _make_law({"kind": "neural", "H": lawd["H"], "Omega": lawd["Omega"], "dmin": cfg["dmin"],
                           "dmax": cfg["dmax"], "layers": lawd.get("layers", 1)})
@@ -218,6 +307,13 @@ def _report(msg: str) -> None:
         _PROGRESS_QUEUE.put(msg)
     elif _PROGRESS_LOG is not None:
         _PROGRESS_LOG(msg)
+
+
+def _is_ts(spec: dict) -> bool:
+    """True for a PI-TS law spec (also inside a length or inertia wrapper)."""
+    while spec.get("kind") in ("length", "inertia"):
+        spec = spec["inner"]
+    return spec.get("kind") == "triangular"
 
 
 def _fit_job(job: dict) -> dict:
@@ -253,9 +349,11 @@ def _fit_job(job: dict) -> dict:
         extra = {"optimizer": "adam", "epochs": res.epochs, "best_epoch": res.best_epoch,
                  "val_history": res.val_history, "adam": {k: getattr(st, k) for k in st.__dataclass_fields__}}
     else:
+        stop = job.get("ts_stop") if _is_ts(job["law"]) else None      # PI-TS: the configured stopping rule
         res = fit_lm(obj, np.asarray(job["p0"], dtype=float), max_iter=job["max_iter"], label=job["label"],
-                     progress=progress, jacobian=job.get("jacobian", "ad"))
+                     progress=progress, jacobian=job.get("jacobian", "ad"), **(stop or {}))
         iterations, evaluations, history = res.iterations, res.evaluations, res.history
+        extra = {"stop_reason": res.stop_reason}
     reg = law.regularization(np.atleast_2d(res.p))
     return {"label": job["label"], "p": res.p.tolist(), "objective": res.objective, "iterations": iterations,
             "evaluations": evaluations, "seconds": res.seconds, "history": history, "law": job["law"],
@@ -336,7 +434,8 @@ def _run_jobs(jobs: list[dict], workers: int, log, title: str = "", progress_sec
         done_n += 1
         el = time.perf_counter() - t0
         eta = el / done_n * (total - done_n)
-        log(f"  [{done_n:{len(str(total))}d}/{total}] {o['label']:<24s} J={o['objective']:.6g}  it={o['iterations']:3d}  "
+        why = f" ({o['stop_reason']})" if o.get("stop_reason") and o["stop_reason"] != "max_iter" else ""
+        log(f"  [{done_n:{len(str(total))}d}/{total}] {o['label']:<24s} J={o['objective']:.6g}  it={o['iterations']:3d}{why}  "
             f"{o['seconds']:.1f}s  | stage {_fmt_time(el)}" + (f", ~{_fmt_time(eta)} left" if done_n < total else ""))
 
     if n == 1:
@@ -391,9 +490,14 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
         log(f"Rollout windows: {cfg.horizon_s:g} s every {cfg.horizon_s * (1 - cfg.overlap):g} s "
             f"(overlap {100 * cfg.overlap:.0f} %): {len(fit_recs)} windows of {len(id_recs)} id records")
     common = {"records": fit_recs, "substeps": cfg.substeps, "sigma": cfg.sigma, "lam": cfg.lam,
-              "jacobian": cfg.jacobian}
+              "jacobian": cfg.jacobian,
+              "ts_stop": {"stop": cfg.ts_stop, "tol": cfg.ts_stop_tol, "patience": cfg.ts_stop_patience}}
     cons = {"kind": "constant", "dmin": cfg.dmin, "dmax": cfg.dmax}
     log(f"Identification: {len(id_recs)} id records, Omega = {Omega:g} rad/s, l = {cfg.l:.4f} m, K = {cfg.K_list}")
+    log(f"PI-TS: {cfg.ts_membership} memberships, {cfg.ts_consequent} consequents, stop: "
+        + (f"iteration limits {cfg.max_iter_fixed} / {cfg.max_iter_joint}" if cfg.ts_stop == "iterations" else
+           f"{cfg.ts_stop} < {cfg.ts_stop_tol:g} x{cfg.ts_stop_patience} (limits {cfg.max_iter_fixed} / "
+           f"{cfg.max_iter_joint})"))
 
     # Stage A: constant-damping baselines.
     c_init = ConstantLaw(cfg.dmin, cfg.dmax).init_params(0.2).tolist()
@@ -420,7 +524,8 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
                "max_iter": cfg.max_iter_joint}]
     for K in cfg.K_list:
         spec = {"kind": "triangular", "K": K, "Omega": Omega, "learn": False, "dmin": cfg.dmin, "dmax": cfg.dmax,
-                "delta": cfg.delta, "knots": np.linspace(0, Omega, K).tolist(), "membership": cfg.ts_membership}
+                "delta": cfg.delta, "knots": np.linspace(0, Omega, K).tolist(), "membership": cfg.ts_membership,
+                "consequent": cfg.ts_consequent}
         law = _make_law(spec)
         jobs_b.append({**common, "label": f"tsnf_fixed_K{K}", "law": spec, "plant": plant_nl,
                        "p0": law.init_params(np.full(K, d_const)).tolist(), "max_iter": cfg.max_iter_fixed})
@@ -438,18 +543,25 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
         sig_fixed = None
         if getattr(law_fixed, "learn_width", False):
             sig_fixed = law_fixed.widths(np.atleast_2d(fixed["p"]))[0]
+        s_fixed = law_fixed.slopes(np.atleast_2d(fixed["p"]))[0]       # zeros for constant consequents
         if K == 2:
             continue                                   # no interior knots: identical to the fixed fit
         for power in cfg.powers:
             knots = TriangularLaw.initial_partition(K, Omega, power, cfg.delta)
             spec = {"kind": "triangular", "K": K, "Omega": Omega, "learn": True, "dmin": cfg.dmin,
-                    "dmax": cfg.dmax, "delta": cfg.delta, "membership": cfg.ts_membership}
+                    "dmax": cfg.dmax, "delta": cfg.delta, "membership": cfg.ts_membership,
+                    "consequent": cfg.ts_consequent}
             law = _make_law(spec)
-            eta0 = np.interp(knots, np.linspace(0, Omega, K), eta_fixed)
+            uni = np.linspace(0, Omega, K)
+            # values at the new knots from the fixed-knot law itself (with linear consequents it is not the
+            # interpolant of its eta), slopes interpolated
+            eta0 = (law_fixed.rho(np.atleast_2d(fixed["p"]), knots)[0] if law.linear
+                    else np.interp(knots, uni, eta_fixed))
+            s0 = np.interp(knots, uni, s_fixed) if law.linear else None
             if sig_fixed is None:
-                p0 = law.init_params(eta0, knots)
+                p0 = law.init_params(eta0, knots, slopes=s0)
             else:                       # Gaussian widths fitted: start from those of the fixed-knot fit
-                p0 = law.init_params(eta0, knots, np.interp(knots, np.linspace(0, Omega, K), sig_fixed))
+                p0 = law.init_params(eta0, knots, np.interp(knots, uni, sig_fixed), slopes=s0)
             jobs_c.append({**common, "label": f"tsnf_learned_K{K}_p{power:g}", "group": f"tsnf_learned_K{K}",
                            "law": spec, "plant": plant_nl, "p0": p0.tolist(), "max_iter": cfg.max_iter_joint})
     # Neural damping law in the same slot: random starts around the constant-damping fit.
@@ -477,13 +589,15 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
             continue
         best = min(starts[name], key=lambda o: o["objective"])
         fits[name] = {**best, "label": name,
-                      "starts": [{"label": o["label"], "objective": o["objective"], "iterations": o["iterations"]}
+                      "starts": [{"label": o["label"], "objective": o["objective"], "iterations": o["iterations"],
+                                  "stop_reason": o.get("stop_reason", "")}
                                  for o in starts[name]]}
     for H in nn_sizes:
         name = f"nn_H{H}"
         best = min(starts[name], key=lambda o: o["objective"])
         fits[name] = {**best, "label": name,
-                      "starts": [{"label": o["label"], "objective": o["objective"], "iterations": o["iterations"]}
+                      "starts": [{"label": o["label"], "objective": o["objective"], "iterations": o["iterations"],
+                                  "stop_reason": o.get("stop_reason", "")}
                                  for o in starts[name]]}
 
     # Regulariser weight sweep: every regularised law refitted for the other lam values of the grid; the lam
@@ -522,7 +636,8 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
         models["oracle_local"] = (cl, cl.init_params(cfg.oracle_d0), Plant(l=cfg.l, linear=True), 0)
     logdec = []
     for r in id_recs:
-        if r.kind == "free_decay" and start_amplitude(r) * DEG <= cfg.logdec_max_deg:
+        r = free_decay_part(r, cfg.logdec_max_deg)
+        if r is not None:
             try:
                 logdec.append({"record": r.name, **fit_damped_sine(r)})
             except Exception as error:          # noqa: BLE001 - diagnostic only
@@ -559,9 +674,8 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
                                    "meta": r.meta})
     predictions: dict[str, list[np.ndarray]] = {}
     omegas: dict[str, list[np.ndarray]] = {}
-    log(f"Stage 4/4, evaluation: {len(models)} models on {len(records)} records")
-    t_eval = time.perf_counter()
-    for name, (law, p, plant, nfit) in models.items():
+
+    def evaluate(name, law, p, plant, nfit):
         th, om = predict(law, p, records, plant, substeps=cfg.substeps, return_omega=True)
         predictions[name], omegas[name] = th, om
         per = []
@@ -592,15 +706,19 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
                 if "rmse_win_true_deg" in rows[0]:
                     split_mean[split + "_win_true"] = _summary(np.array([x["rmse_win_true_deg"] for x in rows]))
         entry = {"n_params": int(nfit), "per_record": per, "split": split_mean, "law": law.describe(p),
-                 "p": [float(v) for v in np.ravel(p)]}
+                 "p": [float(v) for v in np.ravel(p)],
+                 "plant": plant.to_dict()}
         if name in fits:
             entry["fit"] = {k: fits[name][k] for k in ("objective", "iterations", "evaluations", "seconds", "lam",
-                                                      "lam_eff", "reg", "optimizer", "epochs", "best_epoch",
+                                                      "lam_eff", "reg", "stop_reason", "optimizer", "epochs", "best_epoch",
                                                       "val_history", "adam") if k in fits[name]}
             if "lambda_sweep" in fits[name]:
                 entry["fit"]["lambda_sweep"] = fits[name]["lambda_sweep"]
             entry["fit"]["starts"] = fits[name].get("starts", [])
             entry["fit"]["history"] = fits[name].get("history", [])
+            for key in ("l_finetune", "inertia"):
+                if key in fits[name]:
+                    entry[key] = fits[name][key]
         if isinstance(law, NeuralLaw):
             entry["hidden_units"] = law.H
             entry["hidden_layers"] = law.layers
@@ -608,13 +726,20 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
             id_idx = [i for i, r in enumerate(records) if r.split == "id"]
             entry["sensitivity"] = sensitivity_indicator(law, p, [om[i] for i in id_idx]).tolist()
             entry["rules"] = 4 * law.K
-            entry["learned_parameters"] = 2 * law.K - 2 + (law.K if getattr(law, "learn_width", False) else 0)
+            entry["learned_parameters"] = (2 * law.K - 2 + (law.K if getattr(law, "learn_width", False) else 0)
+                                           + (law.K if law.linear else 0))
+            entry["consequent"] = law.consequent
         if cfg.synthetic:
             z = np.linspace(0.0, 2.0, 401)
             rho_hat = law.rho(np.atleast_2d(p), z)[0] if law.n_params or isinstance(law, OracleLaw) else None
             if rho_hat is not None:
                 entry["law_rmse"] = float(np.sqrt(np.mean((rho_hat - OracleLaw().rho_exact(z)) ** 2)))
         results["models"][name] = entry
+
+    log(f"Stage 4/4, evaluation: {len(models)} models on {len(records)} records")
+    t_eval = time.perf_counter()
+    for name, (law, p, plant, nfit) in models.items():
+        evaluate(name, law, p, plant, nfit)
     log(f"  evaluation done in {_fmt_time(time.perf_counter() - t_eval)}")
 
     # Selection rule.
@@ -635,11 +760,132 @@ def identify(records: Sequence[Record], cfg: IdentConfig, log=print) -> dict[str
         results["nn_selection"] = {"H": chosen, "validation": nn_val, "minimum": best,
                                    "argmin_H": min(nn_val, key=nn_val.get), "tolerance": cfg.selection_tolerance}
         log(f"Selected network H = {chosen} (validation minimum at H = {results['nn_selection']['argmin_H']})")
+    if cfg.l_finetune not in L_FINETUNE:
+        raise ValueError(f"l_finetune must be one of {L_FINETUNE}, got {cfg.l_finetune!r}")
+    if cfg.l_finetune != "none":
+        names = [n for n in fits if not (n.startswith("tsnf_learned") and "_p" in n)]
+        if cfg.l_finetune == "selected":
+            want = {f"tsnf_learned_K{results.get('selection', {}).get('K')}",
+                    f"nn_H{results.get('nn_selection', {}).get('H')}"}
+            names = [n for n in names if n in want]
+        jobs_l = []
+        for n in names:
+            f = fits[n]
+            spec = {"kind": "length", "inner": f["law"], "l0": float(f["plant"]["l"]), "span": cfg.l_finetune_span}
+            jobs_l.append({**common, "label": n + LFIT_SUFFIX, "group": n, "law": spec, "plant": f["plant"],
+                           "p0": list(f["p"]) + [0.0], "lam": float(f.get("lam_eff", common["lam"])),
+                           "lam_nominal": float(f.get("lam", cfg.lam)), "max_iter": cfg.l_finetune_iter})
+        done = _run_jobs(jobs_l, cfg.workers, log,
+                         f"Length fine-tune ({cfg.l_finetune}): l and the damping law together, l within "
+                         f"/{1 + cfg.l_finetune_span:g} ... x{1 + cfg.l_finetune_span:g}", cfg.progress_seconds)
+        lengths = {}
+        for o in done:
+            base = o["group"]
+            law_l = _make_law(o["law"])
+            pl = np.asarray(o["p"])
+            l_fit = law_l.length(pl)
+            l0 = float(o["law"]["l0"])
+            info = {"base": base, "l0": l0, "l": l_fit, "change_pct": 100.0 * (l_fit / l0 - 1.0),
+                    "span": cfg.l_finetune_span,
+                    "at_bound": bool(abs(math.tanh(float(pl[-1]))) > 0.98),
+                    "objective_before": float(fits[base]["objective"]), "objective": float(o["objective"])}
+            name = o["label"]
+            plant = {**o["plant"], "l": l_fit}
+            fits[name] = {**o, "law": o["law"]["inner"], "p": pl[:-1].tolist(), "plant": plant, "l_finetune": info,
+                          "starts": []}
+            inner = _make_law(fits[name]["law"])
+            evaluate(name, inner, pl[:-1], Plant(**plant), inner.n_params + 1)
+            v_key = "val_win" if cfg.horizon_s else "val"
+            info["val_before"] = results["models"][base]["split"].get(v_key, {}).get("mean")
+            info["val"] = results["models"][name]["split"].get(v_key, {}).get("mean")
+            lengths[name] = info
+            log(f"  {name:<28s} l = {l0:.4f} -> {l_fit:.4f} m ({info['change_pct']:+.2f} %)"
+                + (" AT THE BOUND (raise --l-span)" if info["at_bound"] else "")
+                + ("" if info["val"] is None or info["val_before"] is None
+                   else f", validation RMSE {info['val_before']:.3f} -> {info['val']:.3f} deg"))
+        results["l_finetune"] = {"mode": cfg.l_finetune, "span": cfg.l_finetune_span,
+                                 "iterations": cfg.l_finetune_iter, "models": lengths}
+    if cfg.inertia not in INERTIA_MODES:
+        raise ValueError(f"inertia must be one of {INERTIA_MODES}, got {cfg.inertia!r}")
+    if cfg.inertia != "none":
+        _inertia_stage(cfg, records, id_recs, fits, results, common, evaluate, log)
     results["seconds"] = time.perf_counter() - t_start
     log(f"Identification finished in {_fmt_time(results['seconds'])}")
     results["_predictions"] = predictions
     results["_omegas"] = omegas
     return results
+
+
+def _inertia_stage(cfg: IdentConfig, records, id_recs, fits: dict, results: dict, common: dict, evaluate, log) -> None:
+    """Refit models with the inertia function J = k m L^2 + n (see the module docstring)."""
+    geo = np.array([record_geometry(r) for r in id_recs]).reshape(-1, 2)
+    known_L = np.isfinite(geo[:, 0])
+    masses = np.array([record_geometry(r)[1] for r in records])
+    masses = masses[np.isfinite(masses)]
+    if not known_L.any():
+        log("Inertia function skipped: no identification record has a cable length (set it in the Data tab).")
+        return
+    m_default = float(np.median(masses)) if masses.size else 1.0
+    m_id = np.where(np.isfinite(geo[:, 1]), geo[:, 1], m_default)[known_L]
+    L_id = geo[known_L, 0]
+    pairs = sorted({(round(float(L), 4), round(float(m), 4)) for L, m in zip(L_id, m_id)})
+    fit_n = len(pairs) >= 2
+    L_ref = float(np.median(L_id))
+    x_ref = float(np.median(m_id * L_id ** 2))
+    all_pairs = sorted({(round(float(g[0]), 4), round(float(g[1]) if np.isfinite(g[1]) else m_default, 4))
+                        for g in (record_geometry(r) for r in records) if np.isfinite(g[0])})
+    log(f"Inertia function J = k m L^2 + n: {len(pairs)} measured (L, m) in the id records "
+        + ", ".join(f"({L:g} m, {m:g} kg)" for L, m in pairs)
+        + ("" if masses.size else "; no record has a load mass: 1 kg assumed, n is per kg of load")
+        + ("" if fit_n else "; one length and mass only: n = 0, only k fitted")
+        + (f"; {int((~known_L).sum())} id records without a cable length keep l" if not known_L.all() else ""))
+    names = [n for n in fits if not (n.startswith("tsnf_learned") and "_p" in n) and not split_lfit(n)[1]]
+    if cfg.inertia == "selected":
+        want = {"parametric", f"tsnf_learned_K{results.get('selection', {}).get('K')}",
+                f"nn_H{results.get('nn_selection', {}).get('H')}"}
+        names = [n for n in names if n in want]
+    jobs = []
+    for n in names:
+        f = fits[n]
+        plant = {k: v for k, v in f["plant"].items() if k not in ("inertia_k", "inertia_n", "mass")}
+        k0 = float(plant["l"]) / L_ref
+        spec = {"kind": "inertia", "inner": f["law"], "k0": k0, "x_ref": x_ref, "span": cfg.inertia_span,
+                "fit_n": fit_n}
+        jobs.append({**common, "label": n + INERTIA_SUFFIX, "group": n, "law": spec,
+                     "plant": {**plant, "mass": m_default}, "p0": list(f["p"]) + [0.0] * (2 if fit_n else 1),
+                     "lam": float(f.get("lam_eff", common["lam"])), "lam_nominal": float(f.get("lam", cfg.lam)),
+                     "max_iter": cfg.inertia_iter})
+    done = _run_jobs(jobs, cfg.workers, log, f"Inertia function ({cfg.inertia}): J = k m L^2 + n and the damping "
+                     f"law together, k within /{1 + cfg.inertia_span:g} ... x{1 + cfg.inertia_span:g}",
+                     cfg.progress_seconds)
+    v_key = "val_win" if cfg.horizon_s else "val"
+    out = {}
+    for o in done:
+        base, name = o["group"], o["label"]
+        law_j = _make_law(o["law"])
+        pj = np.asarray(o["p"])
+        k, n_j = law_j.values(pj)
+        m_inner = law_j.law.n_params
+        plant = Plant(**{**o["plant"], "inertia_k": k, "inertia_n": n_j})
+        q = pj[m_inner:]
+        info = {"base": base, "k": k, "n": n_j, "k0": law_j.k0, "x_ref": x_ref, "L_ref": L_ref, "mass": m_default,
+                "fit_n": fit_n, "span": cfg.inertia_span, "at_bound": bool(np.any(np.abs(np.tanh(q)) > 0.98)),
+                "l_eq": [{"L": L, "m": m, "l_eq": plant.equivalent_length(L, m)} for L, m in all_pairs],
+                "objective_before": float(fits[base]["objective"]), "objective": float(o["objective"])}
+        fits[name] = {**o, "law": o["law"]["inner"], "p": pj[:m_inner].tolist(), "plant": plant.to_dict(),
+                      "inertia": info, "starts": []}
+        evaluate(name, law_j.law, pj[:m_inner], plant, law_j.n_params)
+        info["val_before"] = results["models"][base]["split"].get(v_key, {}).get("mean")
+        info["val"] = results["models"][name]["split"].get(v_key, {}).get("mean")
+        out[name] = info
+        log(f"  {name:<28s} k = {k:.4f}, n = {n_j:.3e} kg m^2; l_eq "
+            + ", ".join(f"{e['l_eq']:.4f} m at L = {e['L']:g} m" for e in info["l_eq"])
+            + (" AT THE BOUND (raise --inertia-span)" if info["at_bound"] else "")
+            + ("" if info["val"] is None or info["val_before"] is None
+               else f", validation RMSE {info['val_before']:.3f} -> {info['val']:.3f} deg"))
+    results["inertia"] = {"mode": cfg.inertia, "span": cfg.inertia_span, "iterations": cfg.inertia_iter,
+                          "fit_n": fit_n, "pairs": [list(p) for p in pairs], "mass_default": m_default,
+                          "models": out}
 
 
 def _summary(vals: np.ndarray) -> dict[str, float]:
@@ -653,4 +899,5 @@ def _summary(vals: np.ndarray) -> dict[str, float]:
             "ci95_high": mean + half if n > 1 else float("nan"), "min": float(vals.min()), "max": float(vals.max())}
 
 
-__all__ = ["IdentConfig", "auto_omega", "fit_damped_sine", "identify", "law_from_result"]
+__all__ = ["INERTIA_MODES", "INERTIA_SUFFIX", "IdentConfig", "LFIT_SUFFIX", "L_FINETUNE", "auto_omega",
+           "fit_damped_sine", "identify", "law_from_result", "split_lfit", "variant_label"]

@@ -1,0 +1,30 @@
+\contentsline {section}{\numberline {1}Purpose}{1}{section.1}%
+\contentsline {section}{\numberline {2}Moment balance about the pivot}{2}{section.2}%
+\contentsline {paragraph}{Notation.}{2}{section*.2}%
+\contentsline {paragraph}{Swing equation.}{2}{section*.3}%
+\contentsline {paragraph}{Cable tension.}{2}{section*.4}%
+\contentsline {paragraph}{Velocity of the load through the air.}{2}{section*.5}%
+\contentsline {section}{\numberline {3}Friction sources and their scaling}{2}{section.3}%
+\contentsline {paragraph}{Extended load.}{3}{section*.6}%
+\contentsline {section}{\numberline {4}The length- and mass-aware parametric law}{3}{section.4}%
+\contentsline {paragraph}{Terms left out.}{4}{section*.7}%
+\contentsline {paragraph}{Air drag with a moving trolley.}{4}{section*.8}%
+\contentsline {paragraph}{Geometry.}{4}{section*.9}%
+\contentsline {paragraph}{Choice of the reference.}{4}{section*.10}%
+\contentsline {section}{\numberline {5}Parameters and their redundancies}{4}{section.5}%
+\contentsline {paragraph}{Redundancies.}{4}{section*.11}%
+\contentsline {paragraph}{Parameters that are tuned.}{5}{section*.12}%
+\contentsline {section}{\numberline {6}Identifiability}{5}{section.6}%
+\contentsline {paragraph}{$\alpha _v$ from one length.}{5}{section*.13}%
+\contentsline {paragraph}{$\alpha _q$ from one length.}{5}{section*.14}%
+\contentsline {paragraph}{Two lengths.}{6}{section*.15}%
+\contentsline {paragraph}{Geometry from the frequencies.}{6}{section*.16}%
+\contentsline {paragraph}{Amplitude range.}{6}{section*.17}%
+\contentsline {paragraph}{Decay signatures.}{6}{section*.18}%
+\contentsline {section}{\numberline {7}Rule-of-thumb values}{6}{section.7}%
+\contentsline {section}{\numberline {8}Catalogue of damping sources}{7}{section.8}%
+\contentsline {section}{\numberline {9}Observations from the first laboratory session}{9}{section.9}%
+\contentsline {paragraph}{The damping is almost pure Coulomb friction.}{9}{section*.19}%
+\contentsline {paragraph}{The starting length is probably biased.}{9}{section*.20}%
+\contentsline {paragraph}{Recommended tests.}{9}{section*.21}%
+\contentsline {section}{\numberline {10}Extension to the PI--TS and neural laws}{9}{section.10}%

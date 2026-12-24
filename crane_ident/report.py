@@ -25,10 +25,14 @@ NAMES = {
     "nonlinear_const": "Nonlinear, constant $d$",
     "parametric": "Nonlinear, parametric friction",
 }
-KIND_TXT = {"free_decay": "free decay", "multisine": "multisine", "pulse": "transport pulse"}
+KIND_TXT = {"free_decay": "free decay", "multisine": "multisine", "pulse": "transport pulse", "pump": "resonant pump + free decay"}
 
 
 def model_label(name: str) -> str:
+    from .identify import split_lfit
+    base, lfit = split_lfit(name)
+    if lfit:
+        return model_label(base) + (" + $J(L,m)$" if name.endswith("_J") else " + $l$ fit")
     if name in NAMES:
         return NAMES[name]
     if name.startswith("tsnf_learned_K"):
@@ -114,13 +118,17 @@ def table_K(res: dict) -> str:
 
 
 def comparison_order(res: dict) -> list[str]:
+    from .identify import split_lfit
     sel = res.get("selection", {}).get("K")
     names = [n for n in ("oracle_exact", "oracle_local", "local_logdec", "local_fitted", "nonlinear_const",
                          "parametric") if n in res["models"]]
-    names += sorted((n for n in res["models"] if n.startswith("nn_H")), key=lambda n: int(n.split("H")[-1]))
+    names += sorted((n for n in res["models"] if n.startswith("nn_H") and not split_lfit(n)[1]),
+                    key=lambda n: int(n.split("H")[-1]))
     if sel:
         names.append(f"tsnf_fixed_K{sel}")
     names += [f"tsnf_learned_K{K}" for K in res["config"]["K_list"]]
+    names += [n for n in (res.get("l_finetune") or {}).get("models", {}) if n in res["models"]]   # length fine-tune
+    names += [n for n in (res.get("inertia") or {}).get("models", {}) if n in res["models"]]      # inertia function
     return names
 
 
@@ -238,7 +246,8 @@ def write_section(res: dict, records: Sequence[Record], out: Path, *, friction: 
     nn_name = _selected_nn(res)
     nn_test = _m(res, nn_name) if nn_name else None
     nn_H = res.get("nn_selection", {}).get("H")
-    nn_sizes = sorted(int(n.split("H")[-1]) for n in res["models"] if n.startswith("nn_H"))
+    from .identify import split_lfit
+    nn_sizes = sorted(int(n.split("H")[-1]) for n in res["models"] if n.startswith("nn_H") and not split_lfit(n)[1])
 
     # knot learning effect per K
     gains = []

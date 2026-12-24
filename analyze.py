@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from crane_ident import plots  # noqa: E402
-from crane_ident.identify import IdentConfig, identify  # noqa: E402
+from crane_ident.identify import INERTIA_MODES, L_FINETUNE, IdentConfig, identify  # noqa: E402
 
 MANUSCRIPT = ROOT / "docs" / "PI_TS_unknown_damping_manuscript.pdf"
 PENDULUM_DOC = ROOT / "docs" / "pendulum_identification.tex"
@@ -73,6 +73,9 @@ def save_results(res: dict, records, out: Path):
             if val is not None:
                 arrays[f"{key}|{r.name}"] = val
     np.savez_compressed(out / "predictions.npz", **arrays)
+    from crane_ident.model_store import export_swing
+    files = export_swing(res, out)          # models/<name>.json: every model, loadable on its own (Transfer tab)
+    _log(f"{len(files)} model files in {out / 'models'}")
     return preds, omegas
 
 
@@ -294,8 +297,8 @@ def cmd_synthetic(args):
     run = start_run(out, args)
     records = make_records(args.seed)
     cfg = IdentConfig(omega_max=2.0, l=L_BENCH, synthetic=True, K_list=tuple(args.K), workers=args.workers,
-                      nn_hidden=tuple(args.H), nn_layers=nn_layers(args), **nn_training(args), ts_membership=args.membership, **lam_settings(args),
-                      **rollout_settings(args), jacobian=args.jacobian)
+                      nn_hidden=tuple(args.H), nn_layers=nn_layers(args), **nn_training(args), **ts_settings(args), **lam_settings(args),
+                      **rollout_settings(args), **l_finetune_settings(args), jacobian=args.jacobian)
     res = identify(records, cfg, log=_log)
     preds, _ = save_results(res, records, out)
     make_figures(res, records, preds, out / "figures")
@@ -356,19 +359,18 @@ def cmd_lab(args):
         records = [r for r in records if r.meta.get("backend") == args.backend]
     _log(f"{len(records)} swing records: " + ", ".join(f"{s}={sum(r.split == s for r in records)}"
                                                       for s in ("id", "val", "test")))
-    lcal = estimate_l_eff(records, log=_log)
-    l_eff = args.l or lcal.get("l_eff")
+    l_eff, l_source, lcal = starting_length(args, [r.meta for r in records], lambda: estimate_l_eff(records, log=_log))
     if not l_eff:
-        _log("No small-amplitude ID free decay for the equivalent length: pass --l")
         return 1
-    _log(f"Equivalent pendulum length l = {l_eff:.4f} m" + ("" if args.l else
-         f" (from {len(lcal['fits'])} free decays, std {lcal['l_eff_std']:.4f} m)"))
     K = tuple(args.K)
     cfg = IdentConfig(K_list=K, l=float(l_eff), workers=args.workers, omega_max=args.omega,
-                      nn_hidden=tuple(args.H), nn_layers=nn_layers(args), **nn_training(args), ts_membership=args.membership, filter=filt, **lam_settings(args),
-                      **rollout_settings(args), jacobian=args.jacobian)
+                      nn_hidden=tuple(args.H), nn_layers=nn_layers(args), **nn_training(args), **ts_settings(args), filter=filt, **lam_settings(args),
+                      **rollout_settings(args), **l_finetune_settings(args), **inertia_settings(args),
+                      jacobian=args.jacobian)
     if args.quick:
         cfg.max_iter_fixed, cfg.max_iter_joint, cfg.max_iter_baseline = 25, 30, 20
+        cfg.l_finetune_iter = min(cfg.l_finetune_iter, 20)
+        cfg.inertia_iter = min(cfg.inertia_iter, 20)
     if args.reuse and (out / "results.json").is_file() and (out / "predictions.npz").is_file():
         res = json.loads((out / "results.json").read_text(encoding="utf-8"))
         stored = np.load(out / "predictions.npz")
@@ -385,7 +387,7 @@ def cmd_lab(args):
     else:
         res = identify(records, cfg, log=_log)
         res["calibration"] = {"l_eff": l_eff, "l_eff_fits": lcal.get("fits", []), "rail_length": rail_len,
-                              "simulated": simulated}
+                              "simulated": simulated, "l_source": l_source, "l_detect": not args.no_l_detect}
         res["theta_sign"] = signs
         preds, _ = save_results(res, records, out)
     make_figures(res, records, preds, fig_dir)
@@ -421,14 +423,12 @@ def cmd_joint(args):
         filt = {k: v for k, v in filt.items() if k != "decimate"}
     _log(f"Derivative filters: {describe_set(filt)}")
     run = start_run(out, args, recordings=[str(f) for f in runs], **filter_settings(filt))
-    l_eff, lcal = args.l, {}
+    from crane_ident.dataset import recording_parameters
+    params = [recording_parameters(json.loads(f.read_text(encoding="utf-8"))) for f in runs]
+    l_eff, l_source, lcal = starting_length(
+        args, params, lambda: estimate_l_eff(load_records(runs, PrepConfig(filter=filt), log=_log), log=_log))
     if not l_eff:
-        lcal = estimate_l_eff(load_records(runs, PrepConfig(filter=filt), log=_log), log=_log)
-        l_eff = lcal.get("l_eff")
-        if not l_eff:
-            _log("No small-amplitude ID free decay for the equivalent length: pass --l")
-            return 1
-        _log(f"Equivalent pendulum length l = {l_eff:.4f} m (from {len(lcal['fits'])} free decays)")
+        return 1
     prep = JointPrep(max_seconds=args.max_seconds, window_s=args.window,
                      include_breakaway=args.include_breakaway, filter=filt)
     _log(f"{len(runs)} recordings -> {out}")
@@ -448,7 +448,8 @@ def cmd_joint(args):
     res["sessions"] = sessions
     res["prep"] = asdict(prep)
     res["calibration"] = {"l_eff": float(l_eff), "l_eff_fits": lcal.get("fits", []) if lcal else [],
-                          "max_deg": 6.0, "given": bool(args.l)}
+                          "max_deg": 6.0, "given": bool(args.l), "l_source": l_source,
+                          "l_detect": not args.no_l_detect}
     res["simulated"] = simulated
     save_joint(res, records, out, log=_log)
     print((out / "SUMMARY.md").read_text(encoding="utf-8"))
@@ -529,6 +530,72 @@ def lam_settings(args) -> dict:
             "lam_grid": tuple(getattr(args, "lam_grid", None) or ())}
 
 
+def starting_length(args, params: list[dict], detect) -> tuple[float | None, str, dict]:
+    """The equivalent pendulum length the identification starts from: (l [m] or None, where it came from, the
+    free-decay calibration). ``--l`` when given; else the free decays (``detect()``, ``dataset.estimate_l_eff``)
+    unless ``--no-l-detect``; else (or when no small free decay is found) the pendulum length set for the sessions
+    in the Data tab, then their cable length (``params``: ``dataset.recording_parameters`` of the recordings)."""
+    if args.l:
+        _log(f"Equivalent pendulum length l = {args.l:.4f} m (given, --l)")
+        return float(args.l), "given (--l)", {}
+    lcal, why = {}, "length detection off (--no-l-detect)"
+    if not args.no_l_detect:
+        lcal = detect() or {}
+        if lcal.get("l_eff"):
+            src = f"{len(lcal['fits'])} free decays, std {lcal['l_eff_std']:.4f} m"
+            _log(f"Equivalent pendulum length l = {lcal['l_eff']:.4f} m (from {src})")
+            return float(lcal["l_eff"]), src, lcal
+        why = "no small-amplitude ID free decay"
+    for key, what in (("pendulum_length_m", "pendulum length set for the sessions"),
+                      ("cable_length_m", "cable length (pivot to load)")):
+        vals = [float(p[key]) for p in params if p.get(key)]
+        if vals:
+            l = float(np.median(vals))
+            src = f"{what}, {len(vals)} of {len(params)} recordings"
+            _log(f"Equivalent pendulum length l = {l:.4f} m ({why}: {src})"
+                 + ("; the equivalent length of a load with size differs from the cable: set l in the Data tab "
+                    "(Set session parameters) or pass --l" if key == "cable_length_m" else ""))
+            return l, src, lcal
+    _log(f"No equivalent pendulum length: {why}, and none set for the sessions (Data tab, Set session "
+         "parameters) nor a cable length recorded. Pass --l" + ("" if args.no_l_detect else
+                                                                 " or record small free decays (under 6 degrees)"))
+    return None, "", lcal
+
+
+def ts_settings(args) -> dict:
+    """IdentConfig fields of the PI-TS laws from --membership, --consequent, --ts-stop, --ts-stop-tol,
+    --ts-stop-patience and --ts-max-iter."""
+    out = {"ts_membership": getattr(args, "membership", "triangular"),
+           "ts_consequent": getattr(args, "consequent", "linear"),
+           "ts_stop": getattr(args, "ts_stop", "objective"),
+           "ts_stop_tol": float(getattr(args, "ts_stop_tol", 1e-6)),
+           "ts_stop_patience": int(getattr(args, "ts_stop_patience", 3))}
+    if out["ts_stop_tol"] <= 0 or out["ts_stop_patience"] < 1:
+        raise SystemExit("--ts-stop-tol must be positive and --ts-stop-patience at least 1")
+    n = getattr(args, "ts_max_iter", None)
+    if n:
+        out["max_iter_fixed"] = out["max_iter_joint"] = int(n)
+    return out
+
+
+def inertia_settings(args) -> dict:
+    """IdentConfig fields of the inertia function from --inertia, --inertia-span and --inertia-iter."""
+    span = float(getattr(args, "inertia_span", 0.5))
+    if not 0.0 < span <= 1.0:
+        raise SystemExit("--inertia-span must be in (0, 1]")
+    return {"inertia": getattr(args, "inertia", "none"), "inertia_span": span,
+            "inertia_iter": int(getattr(args, "inertia_iter", 60))}
+
+
+def l_finetune_settings(args) -> dict:
+    """IdentConfig fields of the length fine-tune from --l-finetune, --l-span and --l-iter."""
+    span = float(getattr(args, "l_span", 0.5))
+    if not 0.0 < span <= 1.0:
+        raise SystemExit("--l-span must be in (0, 1]")
+    return {"l_finetune": getattr(args, "l_finetune", "none"), "l_finetune_span": span,
+            "l_finetune_iter": int(getattr(args, "l_iter", 60))}
+
+
 def rollout_settings(args) -> dict:
     """IdentConfig fields of the rollout windows from --horizon and --overlap."""
     horizon = getattr(args, "horizon", None)
@@ -540,6 +607,9 @@ def rollout_settings(args) -> dict:
     return {"horizon_s": float(horizon) if horizon else None, "overlap": overlap}
 
 
+L_DETECT_HELP = ("do not detect the starting pendulum length from the small free decays: use --l, else the "
+                 "pendulum length set for the sessions in the Data tab, else their cable length (the same fallback "
+                 "is used when no small free decay is found)")
 GROUP_HELP = ("together: one analysis (one model) from the recordings of all --runs folders, written to their "
               "common parent; per-folder: a separate analysis for every folder that holds recordings, each in "
               "<folder>/results/<name>")
@@ -570,6 +640,24 @@ def build_parser() -> argparse.ArgumentParser:
                                 "normalised Gaussians whose widths come from the input range (neighbouring "
                                 "memberships of the uniform grid cross at 1/2) and stay fixed; gaussian-learned = "
                                 "normalised Gaussians whose widths are fitted too (K more parameters)")
+            p.add_argument("--consequent", choices=("linear", "constant"), default="linear",
+                           help="rule consequents of the PI-TS models: linear = first-order TS, every rule has a "
+                                "local line eta_j + s_j (|w| - xi_j) through its knot (K more parameters, slopes "
+                                "bounded so the damping stays within its bounds); constant = zero-order TS, every "
+                                "rule has one damping value eta_j (the manuscript, eq. (12))")
+            p.add_argument("--ts-stop", choices=("objective", "step", "gradient", "iterations"),
+                           default="objective",
+                           help="when a PI-TS fit stops before its iteration limit: objective = the relative "
+                                "decrease of J per iteration is below --ts-stop-tol; step = the largest parameter "
+                                "change is below it; gradient = the scaled gradient is below it; each "
+                                "--ts-stop-patience iterations in a row; iterations = always run to the limit")
+            p.add_argument("--ts-stop-tol", type=float, default=1e-6,
+                           help="tolerance of --ts-stop (objective: e.g. 1e-6 relative decrease; step: e.g. 1e-4; "
+                                "gradient: e.g. 1e-3)")
+            p.add_argument("--ts-stop-patience", type=int, default=3,
+                           help="iterations in a row the --ts-stop test must hold")
+            p.add_argument("--ts-max-iter", type=int, default=0,
+                           help="iteration limit of every PI-TS fit (0 = 100 fixed-knot / 140 learned-knot)")
             p.add_argument("--H", type=int, nargs="+", default=[2, 3, 5],
                            help="neural damping law: units per hidden layer to try")
             p.add_argument("--nn", choices=NN_CHOICES, default="2-layer",
@@ -608,10 +696,31 @@ def build_parser() -> argparse.ArgumentParser:
                            help="lambda values to try for every PI-TS and network fit, kept per model by the "
                                 "validation RMSE, e.g. 1e-5 1e-4 1e-3 1e-2 (one extra fit per value and model; "
                                 "default: only --lam)")
+            p.add_argument("--l-finetune", choices=L_FINETUNE, default="none",
+                           help="after the identification, refit the pendulum length l together with the damping "
+                                "law, starting from the fitted law and the l calibrated from the free decays: "
+                                "selected = the selected PI-TS and network, all = every fitted model; each gives a "
+                                "new model <name>_lfit (default none: l stays as calibrated)")
+            p.add_argument("--l-span", type=float, default=0.5,
+                           help="length fine-tune: l may change by this fraction at most, l/(1+span) ... l(1+span)")
+            p.add_argument("--l-iter", type=int, default=60, help="length fine-tune: Gauss-Newton iterations per model")
         if name == "synthetic":
             p.add_argument("--seed", type=int, default=0, help="noise realisation of the benchmark")
         if name == "lab":
             p.add_argument("--l", type=float, help="equivalent pendulum length [m] (default: from small free decays)")
+            p.add_argument("--no-l-detect", action="store_true", help=L_DETECT_HELP)
+            p.add_argument("--inertia", choices=INERTIA_MODES, default="none",
+                           help="after the identification, refit models with the cable length L and the load mass "
+                                "m of every record as measured (Data tab: Set session parameters) and the inertia "
+                                "J = k m L^2 + n, k and n fitted with the damping law, so each record gets its own "
+                                "l_eq = J/(m L): selected = parametric, selected PI-TS and network, all = every "
+                                "fitted model; each gives a new model <name>_J. Two or more different (L, m) in the "
+                                "id records are needed to fit n; with one, n = 0 (default none)")
+            p.add_argument("--inertia-span", type=float, default=0.5,
+                           help="inertia function: k may change by this fraction at most from l/L, k/(1+span) ... "
+                                "k(1+span)")
+            p.add_argument("--inertia-iter", type=int, default=60,
+                           help="inertia function: Gauss-Newton iterations per model")
             p.add_argument("--omega", type=float, help="Omega [rad/s] (default: 1.1 x peak ID speed)")
             p.add_argument("--max-seconds", type=float, default=60.0, help="seconds after the release used per record")
             p.add_argument("--theta-sign", choices=("auto", "keep"), default="auto",
@@ -649,6 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--nn", choices=("1-layer", "none"), default="1-layer",
                    help="neural friction and damping laws (one hidden layer), or none (no neural family)")
     p.add_argument("--l", type=float, help="equivalent pendulum length [m] (default: from small free decays)")
+    p.add_argument("--no-l-detect", action="store_true", help=L_DETECT_HELP)
     p.add_argument("--max-seconds", type=float, default=30.0, help="swing records: seconds after the release")
     p.add_argument("--filter-file", type=Path, default=None,
                    help="derivative filter (JSON from the Filter tab; default settings/filter_settings.json, "

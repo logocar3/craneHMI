@@ -8,6 +8,8 @@ Tabs
                 maps and the synthetic benchmark; every option of the command line as a form field
   Results φ     interactive viewer of the swing identifications (``results_viewer``)
   Results x+φ   interactive viewer of the joint identifications (``joint_viewer``)
+  Transfer      a saved model with changed physical constants (length, load mass) simulated on other sessions
+                and compared with them (``transfer_viewer``)
   Documents     method documents and the reports of every run: compile, open, edit
   Tools         operator GUI for the rig, rehearsal on the simulator, deployment to the lab PC, tests
   Help          the user manual, README and experiment guide
@@ -25,7 +27,10 @@ import sys
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .dataset import ANALYSIS_DIR, FIX_SUFFIX, OUTPUT_DIRS
+import numpy as np
+
+from .dataset import (ANALYSIS_DIR, FIX_SUFFIX, OUTPUT_DIRS, PARAMETERS, recording_files, recording_parameters,
+                      session_parameters, set_session_parameters)
 from .hw import IGOR_ROOT
 from .joint_viewer import JointViewer, JointWindow
 from .data_viewer import ExperimentBrowser
@@ -34,12 +39,15 @@ from .fix_viewer import FixViewer
 from .results_viewer import ResultsViewer, ResultsWindow, default_roots, record_folders
 from .script_form import ProcessPanel, ScriptPanel, open_path, script_parser, subcommands
 from .settings import RUNS_DIR
+from .transfer_viewer import TransferViewer, TransferWindow
 
 MUTED = "#6b6b6b"
 ANALYZE = IGOR_ROOT / "analyze.py"
 FIELD_ORDER = ("runs", "group", "backend", "filter", "decimate", "horizon", "overlap", "nn", "nn_optimizer", "nn_epochs",
-               "nn_batch", "nn_lr", "nn_patience", "quick", "pdf", "K", "membership", "H",
-               "l", "out")
+               "nn_batch", "nn_lr", "nn_patience", "quick", "pdf", "K", "membership", "consequent", "ts_stop", "ts_stop_tol",
+               "ts_stop_patience", "ts_max_iter", "H",
+               "l", "no_l_detect", "l_finetune", "l_span", "l_iter", "inertia", "inertia_span", "inertia_iter",
+               "out")
 SPLIT_KEYS = ("id", "val", "test", "friction")
 
 IDENTIFY = [   # (sub-command, title, description)
@@ -99,7 +107,7 @@ def session_info(folder: Path, shared: dict[str, list[str]] | None = None) -> di
     """Summary of the recordings directly in ``folder`` (None when it has none). ``shared``: analyses
     of several sessions stored elsewhere (``shared_analyses``)."""
     counts = {k: 0 for k in SPLIT_KEYS}
-    backends, stamps, n, bad = set(), [], 0, 0
+    backends, stamps, n, bad, params, by_hand, set_par = set(), [], 0, 0, [], False, False
     for f in sorted(folder.glob("*.json")):
         if f.name == "session.json" or not f.with_suffix(".npz").is_file():
             continue
@@ -109,6 +117,9 @@ def session_info(folder: Path, shared: dict[str, list[str]] | None = None) -> di
             continue
         if "spec" not in meta:
             continue
+        params.append(recording_parameters(meta))
+        by_hand |= "set_by_hand" in (meta.get("cable") or {})
+        set_par |= "set_by_hand" in (meta.get("parameters") or {})
         if meta.get("status") not in ("ok", "manual_finish"):
             bad += 1
             continue
@@ -123,12 +134,127 @@ def session_info(folder: Path, shared: dict[str, list[str]] | None = None) -> di
     analyses = sorted({p.name for d in OUTPUT_DIRS if (folder / d).is_dir() for p in (folder / d).iterdir() if p.is_dir()})
     analyses += (shared or {}).get(folder.name, [])
     return {"folder": folder, "n": n, "bad": bad, "counts": counts, "backends": sorted(backends),
+            "cable": cable_text([p["cable_length_m"] for p in params], by_hand),
+            "l": cable_text([p["pendulum_length_m"] for p in params], set_par, missing=False),
+            "load": load_text(params),
             "date": datetime.fromtimestamp(max(stamps)).strftime("%Y-%m-%d %H:%M") if stamps else "",
             "analyses": analyses}
 
 
+def cable_text(cables: list, by_hand: bool = False, missing: bool = True) -> str:
+    """A length of a session for the table: '0.500', '0.48 … 0.52', '0.500 (set)', '–' (none recorded)."""
+    vals = sorted({round(float(c), 4) for c in cables if c is not None})
+    if not vals:
+        return "–"
+    txt = f"{vals[0]:.3f}" if len(vals) == 1 else f"{vals[0]:.3f} … {vals[-1]:.3f}"
+    if missing and any(c is None for c in cables):
+        txt += " (some missing)"
+    return txt + (" (set)" if by_hand else "")
+
+
+def load_text(params: list[dict]) -> str:
+    """Load of a session for the table: mass [kg] and description, e.g. '0.85 (steel cylinder)', '–'."""
+    masses = sorted({float(p["load_mass_kg"]) for p in params if p.get("load_mass_kg") is not None})
+    names = sorted({str(p["load"]) for p in params if p.get("load")})
+    txt = " … ".join(f"{m:g}" for m in (masses[:1] + masses[-1:] if len(masses) > 1 else masses))
+    if names:
+        txt += (" " if txt else "") + f"({', '.join(names)})"
+    return txt or "–"
+
+
+class SessionParametersDialog(QtWidgets.QDialog):
+    """Physical parameters (``dataset.PARAMETERS``) for every recording of the selected sessions (and of their
+    ``_fix`` copies): cable length, equivalent pendulum length, load mass and description. Only the ticked
+    parameters change; editing a value ticks it."""
+
+    COLUMNS = (("cable_length_m", "cable (m)"), ("pendulum_length_m", "l (m)"), ("load_mass_kg", "load (kg)"),
+               ("load", "load"))
+
+    def __init__(self, folders: list[Path], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Set session parameters")
+        self.setMinimumWidth(560)
+        lay = QtWidgets.QVBoxLayout(self)
+        current = {f: session_parameters(f) for f in folders}
+        head = "".join(f"<th align=left>&nbsp;&nbsp;{t}</th>" for _, t in self.COLUMNS)
+        rows = []
+        for f, ps in current.items():
+            cells = [cable_text([p["cable_length_m"] for p in ps]), cable_text([p["pendulum_length_m"] for p in ps]),
+                     load_text([{**p, "load": None} for p in ps]),
+                     ", ".join(sorted({str(p["load"]) for p in ps if p.get("load")})) or "–"]
+            rows.append(f"<tr><td>{f.name}</td>" + "".join(f"<td>&nbsp;&nbsp;{c}</td>" for c in cells) + "</tr>")
+        lay.addWidget(_rich(
+            "Sets physical parameters in the metadata of <b>every recording</b> of the selected session(s); only the "
+            "<b>ticked</b> ones change (editing a value ticks it). The recorded signals are not changed. The cable "
+            "length the hoist sensor measured is kept with each recording (<code>cable.measured</code>): "
+            "<i>measured</i> (the lowest value) goes back to it; for the other parameters the lowest value or an "
+            "empty text clears them. The model files keep the load mass of their identification, and the Transfer "
+            "tab uses these values (length from the cable or the session parameters, load masses).<br><br>"
+            "<table><tr><th align=left>Session</th>" + head + "</tr>" + "".join(rows) + "</table>"))
+        form = QtWidgets.QFormLayout()
+        self.ticks: dict[str, QtWidgets.QCheckBox] = {}
+        self.editors: dict[str, QtWidgets.QWidget] = {}
+        cleared = {"cable_length_m": "measured", "pendulum_length_m": "– (not set)", "load_mass_kg": "– (not set)"}
+        steps = {"cable_length_m": (4, 0.005, 10.0), "pendulum_length_m": (4, 0.005, 10.0),
+                 "load_mass_kg": (3, 0.05, 1000.0)}
+        for key, (label, unit, kind) in PARAMETERS.items():
+            known = [p[key] for ps in current.values() for p in ps if p.get(key) not in (None, "")]
+            if kind is float:
+                dec, step, hi = steps.get(key, (4, 0.01, 1000.0))
+                w = QtWidgets.QDoubleSpinBox()
+                w.setRange(0.0, hi)
+                w.setDecimals(dec)
+                w.setSingleStep(step)
+                w.setSuffix(f" {unit}")
+                w.setSpecialValueText(cleared.get(key, "– (not set)"))
+                w.setValue(float(np.median([float(v) for v in known])) if known else 0.0)
+                w.valueChanged.connect(lambda *_, k=key: self.ticks[k].setChecked(True))
+            else:
+                w = QtWidgets.QLineEdit()
+                w.setText(max(set(map(str, known)), key=list(map(str, known)).count) if known else "")
+                w.setPlaceholderText("e.g. steel cylinder; empty: not set")
+                w.textEdited.connect(lambda *_, k=key: self.ticks[k].setChecked(True))
+            tick = QtWidgets.QCheckBox(label)
+            self.ticks[key], self.editors[key] = tick, w
+            form.addRow(tick, w)
+        self.note = QtWidgets.QLineEdit()
+        self.note.setPlaceholderText("optional, e.g. measured with a tape, load weighed")
+        form.addRow("Note", self.note)
+        lay.addLayout(form)
+        fixes = [f.with_name(f.name + FIX_SUFFIX) for f in folders if not f.name.endswith(FIX_SUFFIX)]
+        self.fixes = [f for f in fixes if f.is_dir() and f not in folders]
+        self.with_fix = QtWidgets.QCheckBox("Also their fixed copies: " + ", ".join(f.name for f in self.fixes))
+        self.with_fix.setChecked(True)
+        self.with_fix.setVisible(bool(self.fixes))
+        lay.addWidget(self.with_fix)
+        box = QtWidgets.QDialogButtonBox()
+        self.b_set = box.addButton("Set", QtWidgets.QDialogButtonBox.AcceptRole)
+        box.addButton(QtWidgets.QDialogButtonBox.Cancel)
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        lay.addWidget(box)
+
+    def values(self) -> dict:
+        """The ticked parameters (None: clear; cable length: back to the measured value)."""
+        out = {}
+        for key, tick in self.ticks.items():
+            if not tick.isChecked():
+                continue
+            w = self.editors[key]
+            if isinstance(w, QtWidgets.QDoubleSpinBox):
+                out[key] = w.value() if w.value() > w.minimum() else None
+            else:
+                out[key] = w.text().strip() or None
+        return out
+
+    def targets(self, folders: list[Path]) -> list[Path]:
+        return list(folders) + (self.fixes if self.with_fix.isChecked() else [])
+
+
 class DataTab(QtWidgets.QWidget):
     selection_changed = QtCore.Signal(list)
+    parameters_changed = QtCore.Signal()
+    fix_requested = QtCore.Signal(list, bool)       # session folders, replace existing _fix copies
 
     def __init__(self, settings: QtCore.QSettings, parent=None):
         super().__init__(parent)
@@ -155,7 +281,9 @@ class DataTab(QtWidgets.QWidget):
         lay.addWidget(self.table, 1)
         row = QtWidgets.QHBoxLayout()
         for text, slot in (("Refresh", self.refresh), ("Add folder…", self._add_folder),
-                           ("Remove added folder", self._remove_folder), ("Select rig sessions", self._select_rig),
+                           ("Remove added folder", self._remove_folder), ("Set session parameters…", self._set_parameters),
+                           ("Fix selected sessions…", self._fix_selected),
+                           ("Select rig sessions", self._select_rig),
                            ("Select fixed sessions", lambda: self._select_rig(fixed=True)),
                            ("Clear selection", self.table.clearSelection), ("Open data folder", lambda: open_path(RUNS_DIR))):
             b = QtWidgets.QPushButton(text)
@@ -197,8 +325,8 @@ class DataTab(QtWidgets.QWidget):
         bases = [b for b in [RUNS_DIR] + self.extra_folders() if b.is_dir()]
         shared = shared_analyses(bases)
         infos = [i for i in (session_info(p, shared) for p in self.candidates()) if i]
-        cols = ["Session", "Backend", "Last recording", "Swing ID", "Val", "Test", "Friction", "Failed", "Analyses",
-                "Folder"]
+        cols = ["Session", "Backend", "Last recording", "Cable (m)", "l (m)", "Load (kg)", "Swing ID", "Val", "Test", "Friction", "Failed",
+                "Analyses", "Folder"]
         self.table.setSortingEnabled(False)
         self.table.blockSignals(True)
         self.table.clear()
@@ -207,7 +335,9 @@ class DataTab(QtWidgets.QWidget):
         self.table.setRowCount(len(infos))
         for i, info in enumerate(infos):
             c = info["counts"]
-            vals = [info["folder"].name, ", ".join(info["backends"]), info["date"], c["id"], c["val"], c["test"],
+            vals = [info["folder"].name, ", ".join(info["backends"]), info["date"], info["cable"], info["l"],
+                    info["load"], c["id"], c["val"],
+                    c["test"],
                     c["friction"], info["bad"], ", ".join(info["analyses"]) or "–", str(info["folder"])]
             for j, v in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem()
@@ -266,6 +396,68 @@ class DataTab(QtWidgets.QWidget):
             if path not in extra:
                 self.qs.setValue("data/extra", extra + [path])
             self.refresh()
+
+    def _set_parameters(self):
+        """Physical parameters of every recording of the selected sessions (``dataset.set_session_parameters``)."""
+        folders = [f for f in self.selected() if recording_files(f)]
+        if not folders:
+            QtWidgets.QMessageBox.information(self, "Set session parameters", "Select the session(s) whose "
+                                              "parameters to set (rows with recordings).")
+            return
+        dlg = SessionParametersDialog(folders, self)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return
+        values = dlg.values()
+        if not values:
+            self.using.setText(self.using.text() + "<br>No parameter ticked: nothing changed.")
+            return
+        written = set()
+        for f in dlg.targets(folders):
+            written.update(set_session_parameters(f, values, dlg.note.text().strip()))
+
+        def txt(k, v):
+            label, unit, _ = PARAMETERS[k]
+            if v is None:
+                return f"{label.lower()} {'back to measured' if k == 'cable_length_m' else 'cleared'}"
+            return f"{label.lower()} {v:g} {unit}" if isinstance(v, float) else f"{label.lower()} '{v}'"
+        self.refresh()
+        self.using.setText(self.using.text() + f"<br><b>Set {', '.join(txt(k, v) for k, v in values.items())}</b> in "
+                           f"{len(written)} recording(s) of " + ", ".join(f.name for f in dlg.targets(folders)) + ".")
+        self.parameters_changed.emit()
+
+    def _fix_selected(self):
+        """Cleaned copies ``<session>_fix`` of the selected sessions (``fix_dataset.py``, run in the Tools tab)."""
+        sel = [f for f in self.selected() if recording_files(f)]
+        fixed = [f for f in sel if f.name.endswith(FIX_SUFFIX)]
+        todo = [f for f in sel if not f.name.endswith(FIX_SUFFIX)]
+        if not todo:
+            QtWidgets.QMessageBox.information(
+                self, "Fix sessions", "Select the recording session(s) to fix (rows with recordings)."
+                + (f"\n\n{', '.join(f.name for f in fixed)} already are fixed copies." if fixed else ""))
+            return
+        exist = [f for f in todo if f.with_name(f.name + FIX_SUFFIX).is_dir()]
+        text = ("Write a cleaned copy <session>_fix of:\n  " + "\n  ".join(f.name for f in todo)
+                + "\n\nAngle zero per experiment, start of hand-released experiments at the first zero crossing. The "
+                  "originals are not changed; the cable length set here is copied.")
+        if fixed:
+            text += f"\n\nSkipped (already fixed copies): {', '.join(f.name for f in fixed)}"
+        if exist:
+            text += ("\n\nThese already have a fixed copy, which will be REPLACED (its analyses in results/ are "
+                     "kept):\n  " + "\n  ".join(f.name + FIX_SUFFIX for f in exist))
+        if QtWidgets.QMessageBox.question(self, "Fix sessions", text) != QtWidgets.QMessageBox.Yes:
+            return
+        self.fix_requested.emit([str(f) for f in todo], bool(exist))
+
+    def select_folders(self, folders: list[Path]):
+        """Select exactly these sessions (rows) in the table."""
+        want = {str(Path(f)) for f in folders}
+        self.table.blockSignals(True)
+        self.table.clearSelection()
+        for i in range(self.table.rowCount()):
+            if self.table.item(i, 0).data(QtCore.Qt.UserRole) in want:
+                self._add_row(i)
+        self.table.blockSignals(False)
+        self._selection()
 
     def _remove_folder(self):
         sel = {str(p) for p in self.selected()}
@@ -512,6 +704,9 @@ class ToolsTab(QtWidgets.QWidget):
         self.list.addItem(title)
         self.stack.addWidget(page)
 
+    def show_page(self, page: QtWidgets.QWidget):
+        self.list.setCurrentRow(self.stack.indexOf(page))
+
     @staticmethod
     def start_detached(script: str, *args: str) -> bool:
         ok = QtCore.QProcess.startDetached(_python(), [str(IGOR_ROOT / script), *args], str(IGOR_ROOT))
@@ -564,6 +759,7 @@ class ToolsTab(QtWidgets.QWidget):
                           "compare two result folders side by side."))
         for text, slot in (("Swing results viewer (φ)", self._results_window),
                            ("Cart + swing results viewer (x + φ)", self._joint_window),
+                           ("Model transfer (other data, changed constants)", self._transfer_window),
                            ("Swing results viewer as its own program (results_gui.py)",
                             lambda: self.start_detached("results_gui.py"))):
             b = QtWidgets.QPushButton(text)
@@ -580,6 +776,11 @@ class ToolsTab(QtWidgets.QWidget):
 
     def _joint_window(self):
         win = JointWindow(default_roots())
+        win.show()
+        self._windows.append(win)
+
+    def _transfer_window(self):
+        win = TransferWindow(default_roots())
         win.show()
         self._windows.append(win)
 
@@ -655,6 +856,8 @@ class HubWindow(QtWidgets.QMainWindow):
         self.results = ResultsViewer(default_roots())
         self.joint = JointViewer(default_roots())
         self.fixes = FixViewer(default_roots())
+        self.transfer = TransferViewer(default_roots(), sessions=lambda: self.data.candidates(),
+                                       data_selection=lambda: self.data.selected())
         self.filter = FilterTab(lambda: self.data.candidates())
         self.filter.saved.connect(lambda _cfg: self.data.browser.set_filter(None))
         self.filter.use_in_identify.connect(self._filter_to_identify)
@@ -663,10 +866,14 @@ class HubWindow(QtWidgets.QMainWindow):
         self.help = HelpTab()
         self.tabs.addTab(self._start_page(), "Start")
         for w, name in ((self.data, "Data"), (self.fixes, "Fix"), (self.filter, "Filter"), (self.identify, "Identify"),
-                        (self.results, "Results φ"), (self.joint, "Results x + φ"), (self.docs, "Documents"), (self.tools, "Tools"),
+                        (self.results, "Results φ"), (self.joint, "Results x + φ"), (self.transfer, "Transfer"),
+                        (self.docs, "Documents"), (self.tools, "Tools"),
                         (self.help, "Help")):
             self.tabs.addTab(w, name)
         self.data.selection_changed.connect(self.identify.set_runs)
+        self.data.parameters_changed.connect(self.transfer.refresh_sessions)
+        self.data.fix_requested.connect(self._fix_sessions)
+        self._fixing: list[Path] = []
         self.identify.set_runs(self.data.runs())
         self.identify.result_ready.connect(self._result_ready)
         self.tools.rehearse.finished.connect(lambda _c: self.data.refresh())
@@ -696,7 +903,9 @@ class HubWindow(QtWidgets.QMainWindow):
              "and the cross-check of the damping.", lambda: self._go_identify("joint")),
             ("4  View the results", "Interactive model comparison: predictions, laws, errors per record.",
              lambda: self.tabs.setCurrentWidget(self.results)),
-            ("5  Documents", "Method documents and the reports of every run: compile, open, edit.",
+            ("5  Test on other data", "A saved model with changed physical constants (cable length, load mass) "
+             "simulated on other sessions and compared with them.", lambda: self.tabs.setCurrentWidget(self.transfer)),
+            ("6  Documents", "Method documents and the reports of every run: compile, open, edit.",
              lambda: self.tabs.setCurrentWidget(self.docs)),
             ("Which identification?", "φ only or x + φ, what each needs, its options: the user manual.",
              self._go_manual),
@@ -743,13 +952,38 @@ class HubWindow(QtWidgets.QMainWindow):
                 self.results.add_root(out.parent)
             self.results.rescan(select=out, newest=out is None)
             self.tabs.setCurrentWidget(self.results)
+        if out is not None and cmd in ("lab", "synthetic", "joint"):
+            self.transfer.add_root(out.parent)
+        self.transfer.rescan()
+        self.transfer.refresh_sessions()
         self.data.refresh()
         self.docs.refresh()
+
+    def _fix_sessions(self, folders: list, overwrite: bool):
+        """Run fix_dataset.py on the sessions chosen in the Data tab (Tools tab, Fix recordings: its log)."""
+        panel = self.tools.fix
+        if panel.proc.running():
+            QtWidgets.QMessageBox.information(self, "Fix sessions", "A fix is running already (Tools tab).")
+            return
+        for key, val in (("runs", folders), ("backend", "all"), ("overwrite", overwrite)):
+            panel.form.set(key, val)
+        self.tools.show_page(panel)
+        self.tabs.setCurrentWidget(self.tools)
+        self._fixing = [Path(f) for f in folders]
+        if not panel.run():
+            self._fixing = []
 
     def _fix_finished(self, code: int):
         self.data.refresh()
         self.fixes.rescan(newest=True)
+        done = [f.with_name(f.name + FIX_SUFFIX) for f in self._fixing]
+        self._fixing = []
         if code == 0:
+            if done:
+                self.data.select_folders([f for f in done if f.is_dir()])
+                self.transfer.refresh_sessions()
+                self.statusBar().showMessage("Fixed copies selected in the Data tab: "
+                                             + ", ".join(f.name for f in done), 15000)
             self.tabs.setCurrentWidget(self.fixes)
 
     def running(self) -> list[ProcessPanel]:
@@ -765,8 +999,14 @@ class HubWindow(QtWidgets.QMainWindow):
             if ans != QtWidgets.QMessageBox.Yes:
                 ev.ignore()
                 return
+        if self.transfer.busy() and not busy and not getattr(self, "_force_close", False):
+            if QtWidgets.QMessageBox.question(self, "Close", "A transfer simulation is running. Close anyway?")                     != QtWidgets.QMessageBox.Yes:
+                ev.ignore()
+                return
         for p in busy:
             p.stop()
+        if self.transfer.busy():
+            self.transfer.worker.wait(10000)
         self.qs.setValue("window/geometry", self.saveGeometry())
         ev.accept()
 

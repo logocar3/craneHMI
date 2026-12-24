@@ -1,0 +1,544 @@
+% Physical sources of the swing damping and a length- and mass-aware parametric damping law -- EDIT FREELY.
+%
+% A stand-alone note: it reads no analysis results. Compile here, e.g.  latexmk -pdf damping_physics.tex
+% The numbers in Section "Observations from the first laboratory session" are typed in by hand from the quick
+% analysis run of session 20261211_093542_pokeys_fix (14 Dec 2026); update them when the analysis is repeated.
+
+\documentclass[a4paper,10pt]{article}
+\input{shared/preamble}
+\usepackage{tabularx,array}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\sgn}{\operatorname{sgn}}
+\newcommand{\lc}{l_{\mathrm{c}}}
+\newcommand{\leqv}{l_{\mathrm{eq}}}
+\newcommand{\lcz}{l_{\mathrm{c},0}}
+\newcommand{\leqz}{l_{\mathrm{eq},0}}
+\newcommand{\Mf}{M_{\mathrm{f}}}
+
+\begin{document}
+\title{Physical Sources of the Swing Damping and a\\ Length- and Mass-Aware Damping Law}
+\author{}
+\date{\today}
+\maketitle
+\tableofcontents
+
+% ---------------------------------------------------------------------------------------------
+\section{Purpose}
+The damping laws identified so far give the damping directly as an angular acceleration $d(\omega)$ in the swing
+equation. The parametric law
+\begin{equation}
+d(\omega)=\beta_v\,\omega+\beta_q\,|\omega|\,\omega+\beta_c\tanh(\omega/\varepsilon)\label{eq:param}
+\end{equation}
+fits a single session well, but it says nothing about how the damping changes when the cable length or the load
+mass changes. A model identified at one length therefore cannot be transferred to another length on physical
+grounds.
+
+This note starts from the friction \emph{forces and torques} instead. Each physical source of damping contributes a
+torque about the pivot with its own dependence on the length and the mass; dividing by the moment of inertia gives
+its contribution to $d$. The result is a parametric law with the length and mass dependence built in
+(Section~\ref{sec:law}), which reduces exactly to~\eqref{eq:param} at the identification length and mass. The
+note then lists the parameters, their redundancies and a reparametrisation that makes them identifiable
+(Sections~\ref{sec:params}--\ref{sec:ident}), gives rule-of-thumb values (Section~\ref{sec:thumb}), catalogues the
+possible physical sources of each damping term (Section~\ref{sec:sources}) and compares this with the first
+laboratory session (Section~\ref{sec:lab}).
+
+% ---------------------------------------------------------------------------------------------
+\section{Moment balance about the pivot}\label{sec:balance}
+\paragraph{Notation.}
+\begin{longtable}{@{}p{0.25\linewidth}p{0.70\linewidth}@{}}
+$\theta,\ \omega=\dot\theta$ & swing angle and angular velocity (the load lags an accelerating trolley)\\
+$s,\ \dot s,\ a=\ddot s$ & trolley position, velocity and acceleration\\
+$L$ & cable length, from the pivot to the cable end (measured, per session)\\
+$h$ & distance from the cable end to the centre of gravity of the load\\
+$\lc=L+h$ & distance from the pivot to the centre of gravity\\
+$k$ & radius of gyration of the load about its centre of gravity\\
+$\leqv=\lc+k^2/\lc$ & equivalent pendulum length\\
+$m$ & load mass (measured, per session)\\
+$J=m(\lc^2+k^2)=m\,\lc\,\leqv$ & moment of inertia about the pivot\\
+$\Mf$ & total friction torque about the pivot\\
+$\rho,\ \mu_{\mathrm{air}},\ \nu$ & density, dynamic and kinematic viscosity of air
+  ($1.2$~kg/m$^3$, $1.8\cdot10^{-5}$~Pa\,s, $1.5\cdot10^{-5}$~m$^2$/s)\\
+\end{longtable}
+For a point mass on a massless cable $h=k=0$ and $\lc=\leqv=L=l$.
+
+\paragraph{Swing equation.} In the trolley frame the load feels gravity, the inertial force $-m a$ and the cable
+tension. The moment balance about the pivot is
+\begin{equation}
+J\,\ddot\theta=-m g\,\lc\sin\theta-m a\,\lc\cos\theta-\Mf ,
+\end{equation}
+and dividing by $J=m\,\lc\,\leqv$,
+\begin{equation}
+\ddot\theta=-\frac{g}{\leqv}\sin\theta-\frac{a}{\leqv}\cos\theta-d,\qquad
+d=\frac{\Mf}{m\,\lc\,\leqv}\;\xrightarrow{\ \text{point mass}\ }\;\frac{\Mf}{m\,l^2}.\label{eq:swing}
+\end{equation}
+Every friction torque is therefore divided by $m\,\lc\,\leqv$; its own dependence on the length and the mass comes
+on top of that.
+
+\paragraph{Cable tension.} The radial balance gives the tension, which is the normal force of the pivot bearing:
+\begin{equation}
+N=m\big(g\cos\theta+\lc\,\omega^2-a\sin\theta\big).\label{eq:tension}
+\end{equation}
+
+\paragraph{Velocity of the load through the air.} The centre of gravity is at $(s+\lc\sin\theta,\,-\lc\cos\theta)$,
+so its velocity is $\mathbf v=(\dot s+\lc\omega\cos\theta,\ \lc\omega\sin\theta)$. With the tangential unit vector
+$\mathbf e_t=(\cos\theta,\sin\theta)$,
+\begin{equation}
+\mathbf v\cdot\mathbf e_t=\lc\,\omega+\dot s\cos\theta .\label{eq:vt}
+\end{equation}
+Air drag acts on this velocity, which contains the trolley velocity $\dot s$; friction in the pivot sees only
+$\omega$. This difference is used in Section~\ref{sec:ident}.
+
+% ---------------------------------------------------------------------------------------------
+\section{Friction sources and their scaling}\label{sec:scaling}
+Table~\ref{tab:scaling} derives the contribution of each source to $d$. The air drag rows are given for a trolley at
+rest ($\dot s=0$); with a moving trolley, $\omega$ is replaced by the tangential air speed~\eqref{eq:vt} divided by
+$\lc$ (rows 3--4) and the cable integral changes accordingly (row 5).
+
+\begin{table}[!htbp]\centering\small
+\caption{Friction torque of each source and its contribution $d=\Mf/(m\,l^2)$ for a point mass. The last column
+gives the exponents of $l$ and $m$ at a fixed angular velocity.}\label{tab:scaling}
+\begin{tabularx}{\linewidth}{@{}P{0.20\linewidth}P{0.17\linewidth}LP{0.25\linewidth}P{0.09\linewidth}@{}}
+\toprule
+Source & Force & Torque $\Mf$ & $d$ (point mass) & $l$, $m$\\
+\midrule
+1. Viscous friction in the pivot & --- & $c_v\,\omega$ & $\dfrac{c_v}{m\,l^2}\,\omega$ & $l^{-2}$, $m^{-1}$\\[2ex]
+2a. Coulomb friction in the pivot, $\propto$ tension & $\mu N$ at radius $r_p$ &
+  $\mu r_p N\sgn\omega$ & $\dfrac{\mu r_p\,g}{l^2}\,n\sgn\omega$, $n=\dfrac{N}{mg}\approx\cos\theta$ (eq.~\ref{eq:tension}) & $l^{-2}$, $m^{0}$\\[2ex]
+2b. Constant friction torque (seals, sensor) & --- & $M_0\sgn\omega$ & $\dfrac{M_0}{m\,l^2}\sgn\omega$ & $l^{-2}$, $m^{-1}$\\[2ex]
+3. Linear air drag on the load & $k_s\,v$ & $k_s\,l^2\,\omega$ & $\dfrac{k_s}{m}\,\omega$ & $l^{0}$, $m^{-1}$\\[2ex]
+4. Quadratic air drag on the load & $c_q|v|v$, $c_q=\tfrac12\rho C_dA$ & $c_q\,l^3|\omega|\omega$ &
+  $\dfrac{c_q\,l}{m}\,|\omega|\omega$ & $l^{1}$, $m^{-1}$\\[2ex]
+5. Air drag on the cable & $c_c\,|v|v$ per unit length, $c_c=\tfrac12\rho C_{d,c}D$ &
+  $\displaystyle\int_0^l c_c\,r^3\,dr\,|\omega|\omega=\tfrac14 c_c\,l^4|\omega|\omega$ &
+  $\dfrac{c_c\,l^2}{4m}\,|\omega|\omega$ & $l^{2}$, $m^{-1}$\\[2ex]
+6. Bending hysteresis of the rope at the clamp & loss factor $\eta$, stiffness $\sqrt{EI\,T}$ &
+  $\eta\sqrt{EI\,m g}\;\omega/\omega_n$ (near $\omega_n$) & $\dfrac{\eta\sqrt{EI\,g}}{\omega_n\sqrt m\,l^2}\,\omega$ &
+  $l^{-3/2}$, $m^{-1/2}$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Two points stand out. Terms with the same shape in $\omega$ can scale very differently with the length: rows 1, 3
+and 6 are all viscous, rows 4 and 5 are both quadratic. And the Coulomb term scales with the mass only if it comes
+from a constant torque (2b); friction proportional to the tension (2a) does not depend on the mass because the
+tension itself is proportional to $m$.
+
+\paragraph{Extended load.} With a load of finite size the divisor is $m\,\lc\,\leqv$ instead of $m l^2$, the lever
+arm and the speed of the load use $\lc$, and the cable integral runs to $L$. The length factors used in the law of
+Section~\ref{sec:law}, relative to a reference geometry (index 0), are
+\begin{equation}
+\begin{aligned}
+f_p&=\frac{\lcz\,\leqz}{\lc\,\leqv} &&\text{pivot friction (rows 1, 2)},\qquad &
+f_{\ell}&=\frac{\lc\,\leqz}{\lcz\,\leqv} &&\text{linear air drag (row 3)},\\
+f_q&=\frac{\lc^2\,\leqz}{\lcz^2\,\leqv} &&\text{quadratic load drag (row 4)},\qquad &
+f_c&=\frac{L^4\,\lcz\,\leqz}{L_0^4\,\lc\,\leqv} &&\text{cable drag (row 5)}.
+\end{aligned}\label{eq:factors}
+\end{equation}
+For a point mass with $\lambda=l/l_0$ they are $f_p=\lambda^{-2}$, $f_\ell=1$, $f_q=\lambda$ and $f_c=\lambda^2$.
+
+% ---------------------------------------------------------------------------------------------
+\section{The length- and mass-aware parametric law}\label{sec:law}
+Let the identification session have the reference cable length $L_0$ and mass $m_0$, and let $\mu_m=m_0/m$. The
+proposed law keeps the three terms of~\eqref{eq:param} and lets each of them be shared between the sources of
+Table~\ref{tab:scaling} that have the same shape in $\omega$:
+\begin{equation}
+\boxed{\;
+\begin{aligned}
+d={}&\beta_v\,\mu_m\big[(1-\alpha_v)\,f_p+\alpha_v\,f_\ell\big]\,\omega\\
+&+\beta_q\,\mu_m\big[(1-\alpha_q)\,f_q+\alpha_q\,f_c\big]\,|\omega|\,\omega\\
+&+\beta_c\,f_p\big[(1-\alpha_c)\cos\theta+\alpha_c\,\mu_m\big]\tanh(\omega/\varepsilon)
+\end{aligned}\;}\label{eq:law}
+\end{equation}
+For a point mass, with $\lambda=L/L_0$:
+\begin{equation}
+d=\beta_v\,\mu_m\big[(1-\alpha_v)\lambda^{-2}+\alpha_v\big]\omega
++\beta_q\,\mu_m\big[(1-\alpha_q)\lambda+\alpha_q\lambda^2\big]|\omega|\omega
++\beta_c\,\lambda^{-2}\big[(1-\alpha_c)\cos\theta+\alpha_c\mu_m\big]\tanh(\omega/\varepsilon).\label{eq:lawpm}
+\end{equation}
+
+\begin{description}
+\item[$\beta_v,\beta_q,\beta_c$] the viscous, quadratic and Coulomb damping at the reference length and mass.
+  These are exactly the coefficients of~\eqref{eq:param}: at $L=L_0$, $m=m_0$ and $\cos\theta\approx1$ the
+  law~\eqref{eq:law} \emph{is}~\eqref{eq:param}.
+\item[$\alpha_v\in{[0,1]}$] the share of the viscous term that is air drag on the load (scales $\lambda^0$) rather
+  than friction in the pivot ($\lambda^{-2}$).
+\item[$\alpha_q\in{[0,1]}$] the share of the quadratic term that is air drag on the cable ($\lambda^2$) rather than
+  on the load ($\lambda$).
+\item[$\alpha_c\in{[0,1]}$] the share of the Coulomb term that is a constant torque (seals, sensor; scales with
+  $1/m$) rather than friction proportional to the cable tension (independent of $m$).
+\item[$\varepsilon$] the smoothing width of the Coulomb term, in angular velocity. It is a numerical parameter and
+  stays fixed.
+\end{description}
+The fractions are bounded and have a direct physical meaning; at $\alpha_v=\alpha_q=\alpha_c=0$ the law is the
+textbook case of pivot friction proportional to the tension and quadratic drag on the load. Fitting the
+magnitude $\beta$ and the split $\alpha$ separately is better conditioned than fitting a free length exponent
+$\beta\lambda^{n}$: a mixture $a\lambda^{-2}+b\lambda^{0}$ is not a power law, so a fitted exponent extrapolates
+poorly.
+
+\paragraph{Terms left out.} The tension~\eqref{eq:tension} also contains $\lc\omega^2/g$ and $-a\sin\theta/g$.
+At $l=0.5$~m and $\omega=0.5$~rad/s the first is $1.3\%$; and for $|\omega|\gg\varepsilon$ it has the shape
+$|\omega|\omega$ of the quadratic term (redundancy R3 below), so it is dropped. The term $-a\sin\theta/g$ is of the
+same small order and is dropped as well. The rope hysteresis of row 6 is absorbed in the viscous term; if it
+dominates, its scaling $l^{-3/2}m^{-1/2}$ lies between those of rows 1 and 3.
+
+\paragraph{Air drag with a moving trolley.} With the trolley moving, the two air channels act on the air speed
+$\omega+\dot s\cos\theta/\lc$ instead of $\omega$:
+\begin{equation}
+d_{\text{air,lin}}=\frac{k_s}{m\,\leqv}\big(\lc\,\omega+\dot s\cos\theta\big),\qquad
+d_{\text{air,quad}}=\frac{c_q}{m\,\leqv}\,|\mathbf v|\,\big(\lc\,\omega+\dot s\cos\theta\big).\label{eq:airmoving}
+\end{equation}
+This needs the trolley velocity as a model input; today the swing equation is driven by the acceleration $a$
+only.
+
+\paragraph{Geometry.} The swing term uses $\leqv=\lc+k^2/\lc$ with $\lc=L+h$. The load geometry $(h,k)$ is shared by
+all sessions with the same load, and only $L$ changes per session. This replaces a free length per session (the
+current length fine-tune) by two load parameters.
+
+\paragraph{Choice of the reference.} Choose $L_0$ between the lengths in the data, e.g.\ near their geometric mean.
+The derivative of $d$ with respect to $\alpha_v$ is $\beta_v\mu_m(1-\lambda^{-2})$; it then has opposite signs at
+the shorter and the longer lengths, while the derivative with respect to $\beta_v$ is positive at all of them, so
+the magnitude and the split are close to uncorrelated. This keeps the Levenberg--Marquardt steps well
+conditioned.
+
+% ---------------------------------------------------------------------------------------------
+\section{Parameters and their redundancies}\label{sec:params}
+Table~\ref{tab:physparams} lists every parameter of the physical model of Section~\ref{sec:scaling}.
+
+\begin{table}[!htbp]\centering\small
+\caption{Parameters of the physical model.}\label{tab:physparams}
+\begin{tabularx}{\linewidth}{@{}lLl@{}}
+\toprule
+Parameter & Meaning & Status\\
+\midrule
+$c_v$ & viscous friction of the pivot [N\,m\,s] & unknown\\
+$\mu$, $r_p$ & Coulomb friction coefficient and radius of the pivot & unknown\\
+$M_0$ & constant friction torque (seals, sensor) [N\,m] & unknown\\
+$k_s$ & linear air drag of the load [N\,s/m] & unknown\\
+$\rho$, $C_d$, $A$ & quadratic air drag of the load & unknown\\
+$\rho$, $C_{d,c}$, $D$ & air drag of the cable & unknown\\
+$\eta$, $EI$ & bending hysteresis and stiffness of the rope & unknown\\
+$\varepsilon$ & smoothing width of the Coulomb term & numerical, fixed\\
+$L$, $m$ & cable length and load mass & measured, per session\\
+$h$, $k$ & load geometry & unknown or measured, per load\\
+$\leqv$ & equivalent length & fitted per session today (length fine-tune)\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Redundancies.}
+\begin{description}
+\item[R1. Products.] $\mu r_p$, $\rho C_dA$ and $\rho C_{d,c}D$ only occur as products, and every air term is
+  also divided by $m$. Each product is one lumped coefficient; motion data cannot split it.
+\item[R2. Same shape in $\omega$.] At one length, rows 1, 3 and 6 are all $\propto\omega$ and rows 4 and 5 are
+  both $\propto|\omega|\omega$. They differ only in their length (and mass) scaling, so one session cannot separate
+  them. This is what the fractions $\alpha_v$ and $\alpha_q$ resolve.
+\item[R3. The centripetal part of the tension.] For $|\omega|\gg\varepsilon$,
+  $\beta_c(\lc\omega^2/g)\tanh(\omega/\varepsilon)\approx(\beta_c\lc/g)\,|\omega|\omega$, the shape of the
+  quadratic term. The two would trade off; the centripetal part is dropped.
+\item[R4. $\varepsilon$ and $\beta_c$] trade off near $\omega=0$; $\varepsilon$ is fixed.
+\item[R5. Fitted length and damping.] If the equivalent length is fitted freely per session and the friction
+  factors are computed from it, the frequency and the damping couple, and nothing ties the sessions of one load
+  together. The factors~\eqref{eq:factors} therefore use the measured $L$ and the shared $(h,k)$.
+\item[R6. The Coulomb mass split.] Friction proportional to the tension (2a) and a constant torque (2b) both scale
+  as $\lambda^{-2}$, so sessions at different lengths cannot separate them; only different masses can. This is
+  the fraction $\alpha_c$.
+\end{description}
+
+\paragraph{Parameters that are tuned.} After lumping and reparametrisation:
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}lLl@{}}
+\toprule
+Parameter & Meaning & Fitted as\\
+\midrule
+$\beta_v$ & viscous damping at $L_0$, $m_0$ [1/s] & $e^{q}$\\
+$\beta_q$ & quadratic damping at $L_0$, $m_0$ [1/rad] & $e^{q}$\\
+$\beta_c$ & Coulomb damping at $L_0$ [rad/s$^2$] & $e^{q}$\\
+$\alpha_v$ & air share of the viscous term & $\sigma(q)$\\
+$\alpha_q$ & cable share of the quadratic term & $\sigma(q)$\\
+$\alpha_c$ & constant-torque share of the Coulomb term & $\sigma(q)$\\
+$h$ & cable end to the centre of gravity, per load & measured, or free\\
+$k$ & radius of gyration, per load & computed or measured, or free\\
+\bottomrule
+\end{tabularx}
+\end{center}
+Fixed: $\varepsilon$; $L_0$ and $m_0$ (reference); $L$ and $m$ per session (Data tab, session parameters).
+$\sigma(q)=1/(1+e^{-q})$. The magnitudes $\beta$ start from a fit of~\eqref{eq:param} at the reference session.
+
+% ---------------------------------------------------------------------------------------------
+\section{Identifiability}\label{sec:ident}
+Table~\ref{tab:ident} gives the data each parameter needs.
+
+\begin{table}[!htbp]\centering\small
+\caption{Data that identify each parameter.}\label{tab:ident}
+\begin{tabularx}{\linewidth}{@{}lP{0.27\linewidth}P{0.22\linewidth}L@{}}
+\toprule
+Parameter & One length & Two lengths & Remarks\\
+\midrule
+$\beta_v,\beta_q,\beta_c$ & yes & yes & $\beta_q$ needs a wide amplitude range\\
+$\alpha_v$ & free decays: no; forced records: yes & yes & one length: through the trolley velocity in~\eqref{eq:airmoving}\\
+$\alpha_q$ & practically no & yes, if $L_2/L_1\gtrsim2$ & $\lambda$ and $\lambda^2$ differ only by the length ratio\\
+$\alpha_c$ & no & no & needs two masses with the same load shape\\
+$h$ & no & yes & best measured\\
+$k$ & no & weakly & best computed or measured\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{$\alpha_v$ from one length.} In a free decay $(1-\alpha_v)\lambda^{-2}+\alpha_v=1$ at $L_0$, so
+$\alpha_v$ cancels exactly. With a moving trolley, linear air drag adds the term $k_s\dot s\cos\theta/(m\,\leqv)$
+of~\eqref{eq:airmoving}, which pivot friction cannot produce. It separates the two sources at one length if the
+trolley speed is comparable to the tangential speed of the load, $\dot s\approx l\,\omega$, i.e.\
+$0.2$--$0.5$~m/s.
+
+\paragraph{$\alpha_q$ from one length.} Load drag and cable drag also couple to the trolley velocity, but almost
+in the same proportion. Expanding for a small $\dot s$ and $\theta$,
+\begin{equation}
+d_{\text{load}}\approx\frac{c_q}{m}\Big(l\,|\omega|\omega+2|\omega|\,\dot s\Big),\qquad
+d_{\text{cable}}\approx\frac{c_c}{m}\Big(\frac{l^2}{4}|\omega|\omega+\frac{2l}{3}|\omega|\,\dot s\Big),
+\end{equation}
+the ratio of the $\dot s$ term to the $\omega$ term is $2/l$ for the load and $8/(3l)$ for the cable, a difference of
+only $4/3$. In practice $\alpha_q$ needs two lengths.
+
+\paragraph{Two lengths.} The values $\beta_v(L_1)$, $\beta_v(L_2)$ determine $\beta_v$ and $\alpha_v$, and
+$\beta_q(L_1)$, $\beta_q(L_2)$ determine $\beta_q$ and $\alpha_q$. With the length ratio $r=L_2/L_1$ the
+$\lambda^{-2}$ and $\lambda^0$ scalings of $\alpha_v$ differ by $r^2$, which is well conditioned; the $\lambda$
+and $\lambda^2$ scalings of $\alpha_q$ differ only by $r$, so $r\ge2$ is needed. A third length is a check, not a
+requirement.
+
+\paragraph{Geometry from the frequencies.} One length gives one frequency and hence only
+$\leqv=\lc+k^2/\lc$. Even with $h$ measured, $k$ is hidden in the small correction $k^2/\lc$: for $k=3$~cm and
+$\lc=0.45$~m it is $2$~mm, as large as the error of the frequency. Practical routes:
+\begin{itemize}
+\item measure $h$ with a ruler;
+\item compute $k$ from the shape (Table~\ref{tab:thumb}), or swing the load alone from its hook as a compound
+  pendulum, with the hook at distance $h_s$ from the centre of gravity:
+  $T=2\pi\sqrt{(h_s^2+k^2)/(g\,h_s)}$;
+\item if the load hangs on a hook rather than being clamped, it is a double pendulum; its second-mode frequency,
+  if visible in the data, carries $h$ and $k$ at a single length.
+\end{itemize}
+
+\paragraph{Amplitude range.} $\beta_v$, $\beta_q$ and $\beta_c$ are separable only if the decays cover a wide
+amplitude range: at large amplitudes the quadratic term dominates, in the middle the viscous one, and at the tail
+the Coulomb one. Records that start at a large angle and decay fully are worth more than many records at small
+angles.
+
+\paragraph{Decay signatures.} The three terms leave different traces in a free decay with $\omega_n^2=g/l$
+(Table~\ref{tab:decay}). Plotting the free-decay envelopes of sessions at different lengths shows which scaling
+the data support before any fitting.
+
+\begin{table}[!htbp]\centering\small
+\caption{Free-decay signature of each damping term (amplitude $A$, one cycle).}\label{tab:decay}
+\begin{tabularx}{\linewidth}{@{}lLll@{}}
+\toprule
+Term & Decay per cycle & Envelope & Scaling with $l$ (pivot / load drag)\\
+\midrule
+Viscous & logarithmic decrement $\delta=\pi\beta_v/\omega_n$ & exponential & $l^{-3/2}$\\
+Quadratic & $\Delta A/A=\tfrac83\,\beta_q A$ & hyperbolic & $l^{+1}$\\
+Coulomb & $\Delta A=4\beta_c/\omega_n^2$ (constant) & linear & $l^{-1}$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ---------------------------------------------------------------------------------------------
+\section{Rule-of-thumb values}\label{sec:thumb}
+Table~\ref{tab:thumb} gives estimates for fixing parameters that the data cannot identify. The example is a box of
+side $0.1$~m ($A=0.01$~m$^2$), $m=1$~kg, $l=0.5$~m and a cable of diameter $D=2$~mm. The Reynolds number of the load
+is $Re=l\omega D_{\mathrm{load}}/\nu\approx1700$ at $\omega=0.5$~rad/s, so the drag of the load is mainly quadratic.
+
+\begin{table}[!htbp]\centering\small
+\caption{Rule-of-thumb values.}\label{tab:thumb}
+\begin{tabularx}{\linewidth}{@{}lP{0.40\linewidth}L@{}}
+\toprule
+Quantity & Formula & Example\\
+\midrule
+$\beta_q$ (load drag) & $\tfrac12\rho C_dA\,l/m$; $C_d$: cube $\approx1.05$, sphere $\approx0.47$, cylinder across
+  the flow $\approx1.1$ & $0.003$~1/rad, an amplitude loss of $0.15\%$ per cycle at $10^\circ$\\[1ex]
+$\alpha_q$ & $\dfrac{C_{d,c}DL}{4C_dA+C_{d,c}DL}\approx\dfrac{DL}{4A}$ & $\approx0.03$: fix $\alpha_q=0$ unless the load
+  is small or thin and the cable long\\[2ex]
+$\alpha_v$ & $k_{\mathrm{air}}/(m\beta_v)$ with
+  $k_{\mathrm{air}}\approx3\pi\mu_{\mathrm{air}}D_{\mathrm{load}}\big(1+D_{\mathrm{load}}/(2\delta)\big)$,
+  $\delta=\sqrt{2\nu/\omega_n}$ (oscillating boundary layer) & $k_{\mathrm{air}}\approx3\cdot10^{-4}$~N\,s/m;
+  $\alpha_v\approx0.01$--$0.05$ for $\beta_v=0.01$--$0.03$~1/s\\[1ex]
+$\beta_c$ (ball bearing) & $\mu r_p\,g/l^2$, $\mu\approx0.001$--$0.005$, $r_p$ = bore radius &
+  $\approx10^{-3}$~rad/s$^2$ ($r_p=4$~mm)\\[1ex]
+$k$ & box: $k^2=(a^2+c^2)/12$ ($a$ width along the swing, $c$ height); sphere: $k^2=2R^2/5$; vertical cylinder:
+  $k^2=R^2/4+H^2/12$; point mass: $0$ & box $0.1$~m: $k\approx4$~cm, $k^2/\lc\approx3$~mm\\[1ex]
+$h$ & measured & ---\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The general rule: for a compact, dense load the air drag is small, so $\alpha_v\approx0$ and $\alpha_q\approx0$
+are good fixed values and the $\lambda^{-2}$ scaling of the pivot friction dominates. Whether the Coulomb term
+scales with the mass ($\alpha_c$) depends on whether it is a constant torque or tension-proportional friction; a
+measured $\beta_c$ much larger than the bearing estimate points to a constant torque (Section~\ref{sec:lab}).
+
+% ---------------------------------------------------------------------------------------------
+\section{Catalogue of damping sources}\label{sec:sources}
+The tables below list the possible physical sources of each damping term, their scaling with $l$ and $m$ at a fixed
+angular velocity, their typical size on a laboratory crane and how to recognise them.
+
+\begin{table}[!htbp]\centering\small
+\caption{Sources of the viscous term, $d\propto\omega$.}\label{tab:src_v}
+\begin{tabularx}{\linewidth}{@{}P{0.19\linewidth}P{0.24\linewidth}P{0.12\linewidth}P{0.14\linewidth}L@{}}
+\toprule
+Source & Mechanism & $l$, $m$ & Typical size & Recognised by\\
+\midrule
+Lubricated pivot bearing & shear in grease or oil & $l^{-2}$, $m^{-1}$ & small; grows in the cold & exponential
+  envelope; temperature dependence\\
+Sensor with a grease seal & the same, inside the angle encoder or potentiometer & $l^{-2}$, $m^{-1}$ & small to
+  medium & disappears with the sensor uncoupled\\
+Linear air drag & oscillating boundary layer at low Reynolds number & $l^{0}$, $m^{-1}$ & $10^{-4}$~1/s,
+  negligible & ---\\
+Rope bending hysteresis & the rope flexes at the clamp; looks viscous near one frequency & $l^{-3/2}$, $m^{-1/2}$ &
+  medium for a stiff wire rope & changes with the tension and the rope type\\
+Energy taken by the trolley drive & the reaction force moves a stiff but not rigid position-controlled trolley; the
+  controller's damping absorbs the power & grows with $m$ & can be large & depends on the controller gains;
+  damping rises with the mass\\
+Flexible frame or trolley & the frame flexes under the swing forces & grows with $m$ & small to medium & strongest
+  near a frame resonance\\
+Eddy currents & a conductive part moving near magnets & $l^{-2}$, $m^{-1}$ & usually zero & ---\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[!htbp]\centering\small
+\caption{Sources of the quadratic term, $d\propto|\omega|\omega$.}\label{tab:src_q}
+\begin{tabularx}{\linewidth}{@{}P{0.19\linewidth}P{0.24\linewidth}P{0.12\linewidth}P{0.14\linewidth}L@{}}
+\toprule
+Source & Mechanism & $l$, $m$ & Typical size & Recognised by\\
+\midrule
+Form drag of the load & $\tfrac12\rho C_dA\,v^2$, $v=l\omega$ & $l^{1}$, $m^{-1}$ & $10^{-3}$~1/rad for a dense
+  load & grows with the frontal area; depends on the air speed $\dot s+l\omega$ when the trolley moves\\
+Form drag of the cable & distributed along the cable, $v(r)=r\omega$ & $l^{2}$, $m^{-1}$ & a few \% of the load drag &
+  relevant only for long cables and small loads\\
+Hook, spreader, attachments & as for the load & $l^{1}$, $m^{-1}$ & small & ---\\
+Centripetal part of the pivot friction & tension term $m l\omega^2$: $\mu r_p m l\omega^2\sgn\omega$ & $l^{-1}$,
+  $m^{0}$ & $\sim1\%$ of the Coulomb term & only with a large Coulomb term\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[!htbp]\centering\small
+\caption{Sources of the Coulomb term, $d\propto\sgn\omega$ (smoothed by $\tanh(\omega/\varepsilon)$).}\label{tab:src_c}
+\begin{tabularx}{\linewidth}{@{}P{0.19\linewidth}P{0.24\linewidth}P{0.12\linewidth}P{0.14\linewidth}L@{}}
+\toprule
+Source & Mechanism & $l$, $m$ & Typical size & Recognised by\\
+\midrule
+Dry friction in the pivot bearing & $\mu r_p N$, $N\approx mg$ & $l^{-2}$, $m^{0}$ & $10^{-3}$~rad/s$^2$ for a ball
+  bearing & ---\\
+Starting torque of the sensor & seal, potentiometer wiper or encoder bearing: a constant torque & $l^{-2}$, $m^{-1}$ &
+  data sheet, $10^{-3}$--$10^{-2}$~N\,m & disappears with the sensor uncoupled\\
+Wires across the pivot & signal cable to a sensor on the load: friction and bending stiffness & $l^{-2}$, $m^{-1}$ &
+  can be large & also shifts the frequency: $\omega_n^2=g/l+k_w/(ml^2)$, so a fitted $l$ comes out short\\
+Rope rubbing in a guide or eyelet & capstan friction $\propto$ tension; the contact grows with $\theta$ & $l^{-2}$,
+  $m^{0}$; depends on the amplitude & can be large & friction grows with the amplitude\\
+Friction between the rope strands & the Coulomb part of the rope hysteresis, $\propto$ tension & $\approx l^{-2}$,
+  $m^{0}$ & medium & depends on the rope\\
+Stribeck and pre-sliding friction & friction falls with speed just above zero; elastic pre-sliding at tiny
+  amplitudes & as its host source & --- & the $\varepsilon$ region and the end of a decay; $\tanh$ cannot reproduce
+  stiction\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[!htbp]\centering\small
+\caption{Real losses that have none of the three shapes.}\label{tab:src_other}
+\begin{tabularx}{\linewidth}{@{}P{0.25\linewidth}P{0.35\linewidth}L@{}}
+\toprule
+Source & Behaviour & Consequence for the model\\
+\midrule
+Hysteresis (rope bending, frame) & loss per cycle $\propto A^2$, independent of the rate: $c_{\mathrm{eq}}\propto1/\omega$ &
+  looks viscous at one length, but scales as $l^{-3/2}$\\
+Dry friction with stiction & the swing stops at a finite angle & the $\tanh$ smoothing leaves a slow creep
+  instead\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[!htbp]\centering\small
+\caption{Apparent damping: the energy goes elsewhere and is not dissipated.}\label{tab:src_apparent}
+\begin{tabularx}{\linewidth}{@{}P{0.25\linewidth}P{0.35\linewidth}L@{}}
+\toprule
+Source & Mechanism & Signature\\
+\midrule
+Swing out of the measured plane & spherical pendulum: an elliptic orbit precesses into the other plane & the envelope
+  drops and then comes back (beating); a second angle sensor shows it\\
+Double pendulum (load on a hook) & energy exchange with the second mode & beating; a second frequency in the
+  spectrum\\
+Load twisting on the cable & coupling into rotation about the cable & slow modulation of the envelope\\
+Cable stretch (bounce mode) & resonance between bounce and swing when $f_{\mathrm{bounce}}\approx2f_{\mathrm{swing}}$ &
+  strong at particular lengths only\\
+Trolley not held rigidly & swing energy goes into the trolley motion & the trolley oscillates at the swing
+  frequency\\
+Sensor resolution & below a few counts the signal steps, so the tail looks like Coulomb friction or stiction & the
+  tail of a decay sits at the quantisation level\\
+Model error & a wrong $l$ or $g$ puts a phase error into the fitted damping & the damping changes when $l$ is
+  fine-tuned\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\clearpage
+% ---------------------------------------------------------------------------------------------
+\section{Observations from the first laboratory session}\label{sec:lab}
+A quick analysis run (\texttt{analyze.py lab --quick}) of session \texttt{20261211\_093542\_pokeys\_fix}
+identified the parametric law~\eqref{eq:param} with
+\[
+\beta_v\approx0,\qquad\beta_q\approx0,\qquad\beta_c=0.87~\text{rad/s}^2,\qquad\varepsilon=0.14~\text{rad/s},
+\qquad l=0.385~\text{m (from the free decays)}.
+\]
+The cable length set for the session is $0.554$~m.
+
+\paragraph{The damping is almost pure Coulomb friction.} With $\beta_v,\beta_q\approx0$ the fractions $\alpha_v$ and
+$\alpha_q$ hardly matter for this rig; the length transfer is governed by $\beta_c\,\lambda^{-2}$ and the mass
+transfer by $\alpha_c$. The value of $\beta_c$ is about $1000$ times the ball-bearing estimate of
+Table~\ref{tab:thumb}. The equivalent friction torque is
+$M=\beta_c\,m\,l^2\approx(0.13$--$0.27)\,m$~N\,m for $l$ between $0.385$ and $0.554$~m. The friction is therefore
+probably not tension-proportional friction in a bearing. The likely sources, in order, are the starting torque of the
+angle sensor, wires across the pivot, the rope rubbing in a guide or eyelet, and the sensor quantisation at the end
+of each decay. If the first two hold, $\alpha_c\approx1$ and the Coulomb term must be scaled with $m_0/m$ when the
+model is transferred to another load.
+
+\paragraph{The starting length is probably biased.} The length calibration computes
+$\omega_n=\sqrt{\omega_d^2+\varsigma^2}$ from the fitted damped sine, which assumes viscous decay. With Coulomb
+friction the decay is linear and the frequency is simply $\omega_d$. On the two free decays of the session:
+\begin{center}\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Record & $\omega_d$ [rad/s] & $\varsigma$ [1/s] & $l=g/(\omega_d^2+\varsigma^2)$ [m] & $l=g/\omega_d^2$ [m]\\
+\midrule
+FD\_P03 & 4.50 & 2.70 & 0.357 & 0.485\\
+FD\_P05 & 4.74 & 1.12 & 0.413 & 0.436\\
+\bottomrule
+\end{tabular}
+\end{center}
+This explains part of the gap between the detected $0.385$~m and the cable length $0.554$~m, and why the length
+fine-tune ran to its bound. Wires across the pivot would add stiffness and shorten the apparent length further.
+Since $h$ and $k$ would be fitted from the frequencies, this has to be resolved before identifying the geometry.
+
+\paragraph{Recommended tests.}
+\begin{enumerate}
+\item Uncouple the sensor and turn the pivot by hand: friction that disappears was the sensor torque.
+\item Free decays at two masses with the same load shape: if $\beta_c$ scales with $1/m$, the friction is a constant
+  torque ($\alpha_c\approx1$); if it stays the same, it is tension-proportional ($\alpha_c\approx0$).
+\item Free decays at two lengths with a ratio of at least $1.5$: checks the $\lambda^{-2}$ scaling of the Coulomb
+  term. A $\beta_c$ that grows with the amplitude points to the rope rubbing in a guide.
+\item Free decays from a large initial angle that decay fully: they separate the three terms (Table~\ref{tab:decay}).
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\section{Extension to the PI--TS and neural laws}\label{sec:pits}
+The same idea applies to the data-driven laws. Split the damping into two channels, each a function of its natural
+variable:
+\begin{equation}
+d=f_p\,\mu_m\,g_{\mathrm{pivot}}(\omega)+\frac{\mu_m}{m_0\,\leqv}\;g_{\mathrm{air}}(v),\qquad v=\lc\,\omega,
+\end{equation}
+where $g_{\mathrm{pivot}}$ is a torque law in $\omega$ and $g_{\mathrm{air}}$ a force law in the tangential speed $v$;
+each can be a PI--TS or a neural function. At a single length the split cannot be identified, but the sum can, and
+the law reduces to the current one. With two or more lengths in a joint fit the split becomes identifiable and
+the model extrapolates on physical grounds. A third channel with $m^{0}$ scaling covers tension-proportional
+friction if the mass also changes.
+
+\end{document}

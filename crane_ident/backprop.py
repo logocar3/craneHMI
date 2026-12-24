@@ -395,7 +395,8 @@ def loss_and_grad(law, p, batch, plant, *, sigma: float, lam: float = 0.0, chunk
     p = np.asarray(p, dtype=float).ravel()
     ev = law.evaluator(p[None])
     E, N, S = batch.E, batch.N, batch.substeps
-    gl, il = plant.g / plant.l, 1.0 / plant.l
+    il = plant.inv_length(batch)            # a float, or (E,) with an inertia function (fixed here)
+    gl = plant.g * il
     h = batch.dt / S
     h2, h6 = 0.5 * h, h / 6.0
     d = ev.d

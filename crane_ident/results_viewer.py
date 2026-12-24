@@ -29,6 +29,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 from .plot_popout import enable as _enable_plot_popout
+from .identify import INERTIA_SUFFIX, split_lfit, variant_label
 
 _enable_plot_popout()   # 'Open in a new window' in the right-click menu of every plot
 
@@ -49,7 +50,7 @@ BASE_MODELS = {   # name: (label, colour, Qt pen style)
     "parametric": ("Nonlinear, parametric friction", VIOLET, QtCore.Qt.DashDotDotLine),
 }
 SPLITS = (("id", "ID"), ("val", "Validation"), ("test", "Test"))
-KIND_TXT = {"free_decay": "free decay", "multisine": "multisine", "pulse": "transport pulse"}
+KIND_TXT = {"free_decay": "free decay", "multisine": "multisine", "pulse": "transport pulse", "pump": "resonant pump + free decay"}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -113,6 +114,9 @@ class Results:
         k_colors = dict(zip(self.K_list, _ramp(len(self.K_list))))
         self.style: dict[str, tuple[str, str, Any, float]] = {}
         for n in self.names:
+            base, lfit = split_lfit(n)
+            if lfit:            # length fine-tuned: the colour of its model, dotted, labelled with the length
+                continue
             if n in BASE_MODELS:
                 label, color, style = BASE_MODELS[n]
                 self.style[n] = (label, color, style, 2.0)
@@ -132,6 +136,13 @@ class Results:
                                  2.6 if learned and K == self.selected_K else 1.8)
             else:
                 self.style[n] = (n, MUTED, QtCore.Qt.SolidLine, 1.5)
+        for n in self.names:
+            base, lfit = split_lfit(n)
+            if lfit:
+                label, color, _, width = self.style.get(base, (base, MUTED, None, 1.5))
+                self.style[n] = (label.replace(" (selected)", "") + variant_label(n, self.models[n]), color,
+                                 QtCore.Qt.DashDotDotLine if n.endswith(INERTIA_SUFFIX) else QtCore.Qt.DotLine,
+                                 max(width, 2.0))
         self.rmse = {n: {row["name"]: row for row in self.models[n].get("per_record", [])} for n in self.names}
         self._peak_id = None
         self._pos_cache: dict[str, dict] = {}
@@ -140,6 +151,10 @@ class Results:
     @staticmethod
     def _order(names: list[str]) -> list[str]:
         def key(n):
+            base, lfit = split_lfit(n)
+            if lfit:
+                k = key(base)
+                return (k[0], k[1], k[2] + 0.5)
             if n in BASE_MODELS:
                 return (0, list(BASE_MODELS).index(n), 0)
             if n.startswith("nn_H"):
@@ -351,6 +366,7 @@ def _plot(title: str = "", left: str = "", bottom: str = "") -> pg.PlotWidget:
 
 def _symbol(name: str) -> str:
     """Marker shape per model family (secondary encoding next to colour)."""
+    name = split_lfit(name)[0]
     if name.startswith("tsnf_fixed"):
         return "s"
     if name.startswith("tsnf_learned"):
@@ -761,6 +777,8 @@ class ResultsViewer(QtWidgets.QWidget):
         if "xi" in law:
             lines.append("ξ = " + ", ".join(f"{x:.3f}" for x in law["xi"]) + " rad/s")
             lines.append("η = " + ", ".join(f"{x:.4f}" for x in law["eta"]) + " 1/s")
+            if law.get("slope"):
+                lines.append("s = " + ", ".join(f"{x:.4f}" for x in law["slope"]) + " (local slopes, linear rules)")
             if "sigma" in law:
                 lines.append("σ = " + ", ".join(f"{x:.3f}" for x in law["sigma"]) + " rad/s (Gaussian, "
                              + ("fitted)" if law.get("learn_width") else "from the input range)"))

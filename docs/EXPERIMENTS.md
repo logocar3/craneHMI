@@ -107,8 +107,8 @@ intervals can be given.
 
 | Split | Experiments (θ0) | Source |
 |---|---|---|
-| ID | free decays +5, −10, +20, +28, +3°; multisine a1 from +12°, a2 from −12°; a1 high amplitude from rest | manuscript Table II + review notes |
-| Validation | transport pulse from +15°; free decay −23°; a2 low amplitude from rest | manuscript + review notes |
+| ID | free decays +5, −10, +20, +28, +3°; multisine a1 from +12°, a2 from −12°; a1 high amplitude from rest; pumped from rest to about 10° and 25° | manuscript Table II + review notes |
+| Validation | transport pulse from +15°; free decay −23°; a2 low amplitude from rest; pumped from rest to about 18° | manuscript + review notes |
 | Test | multisine a3 from −8°; free decays +30°, −15°; a3 high amplitude from rest | manuscript + review notes |
 
 How the manuscript excitations fit on a ~1 m rail: integrated from rest, the multisines need more
@@ -118,6 +118,41 @@ amplitude is scaled to the travel, speed and acceleration limits and to a predic
 (`level` scales below that maximum). The pulse keeps its sinusoidal acceleration over a 0.5 m
 transfer starting at centre − 0.25 m. The identification never uses the reference; it uses the
 acceleration measured with the encoder.
+
+**Pumped free decays (`type: pump`).** A free decay without the hand: the pendulum starts hanging
+still, the cart oscillates at the pendulum frequency for `cycles` periods (5 by default, with
+one-period ramps up and down) and so swings the pendulum up to about `target_deg`; then the cart is
+held and the free decay is recorded. The cart amplitude comes from a simulation of the swing
+equation with a damping guess (`damping: {viscous, coulomb, eps}`) and the nominal length
+`pole.l_eff_nominal` (or `l`); it is only a few centimetres. Because the damping is uncertain, the
+angle reached is approximate: after every pump the GUI measures the angle reached and the period of
+the free swing, and plans the next pumps with the measured length and a damping scale that
+reproduces the angle reached (logged as `Pump: target …, reached …`, saved as `pump` in the
+recording's JSON; `adapt: false` turns this off). The record starts exactly at rest (θ0 = 0,
+ω0 = 0, no release to detect, no push from the hand); the identification fits it whole, driven by
+the measured acceleration, and its free part counts as a free decay for the length calibration and
+the log-decrement fit (from where the swing is below 6°).
+
+**Pump startup (`startup: {type: pump, …}`).** The same pump in front of any swing excitation — a
+hold, a multisine or a pulse — in place of the hand release: the pendulum starts hanging still, is
+pumped up to about `target_deg` (the same keys as `type: pump`: `cycles`, `ramp_cycles`, `damping`,
+`l`, `adapt`), and the excitation follows at once from the swinging state. The excitation is planned
+for a start at `target_deg` (the multisine's swing limit), and its end conditions count from the end
+of the pump. Leave `initial_angle` at `rest`; a startup before a friction program or a `pump` is
+refused when the protocol loads. Every startup adapts the next pumps like a pump experiment: the
+angle reached (within a quarter period of the pump's end) always, the length only when a free swing
+follows (hold). The record starts exactly at rest and includes the pump, so the identification also
+fits the pump part; `startup_end_s` in the record's meta gives where the excitation starts. A hold
+after a startup is analysed as a pump record. The default protocol has hands-free versions of
+manuscript experiments, off by default: `MS_A1_PUMP12` (id), `PULSE_PUMP15` (val),
+`MS_A3_PUMP08` (test). Example:
+
+```yaml
+  - id: MS_A1_PUMP12
+    split: id
+    startup: {type: pump, target_deg: 12, cycles: 5}
+    excitation: {type: multisine, signal: a1, duration: 40.0, ramp: 3.0, level: 0.7}
+```
 
 ### What the operator sees and does
 
@@ -136,6 +171,9 @@ acceleration measured with the encoder.
    - free decays: when the swing amplitude has fallen below 0.5° (or after 90 s);
    - driven records: after the excitation, a 6 s settle and then a decayed swing, or 25 s at
      most;
+   - pumped free decays: after the pump, a 6 s settle and then a swing below 0.5° (or after 90 s);
+   - with a pump startup the GUI shows *Pumping* until the pump is done, and the conditions above
+     count from then (the 90 s limit counts from the start);
    - friction programs: when the program is done.
 
    *Finish experiment now* ends a record by hand.

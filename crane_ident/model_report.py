@@ -75,6 +75,8 @@ def _save_pdf(fig, out: Path, name: str) -> str:
 
 
 def _family(name: str) -> str:
+    from .identify import split_lfit
+    name = split_lfit(name)[0]
     for prefix in ("tsnf_learned", "tsnf_fixed", "nn_H"):
         if name.startswith(prefix):
             return prefix
@@ -131,6 +133,26 @@ _LIN = r"\begin{equation*}\ddot\theta=-\frac{g}{l}\theta-d_0\,\omega-\frac{a}{l}
 
 
 def describe_model(name: str, res: dict) -> str:
+    from .identify import split_lfit
+    base, lfit = split_lfit(name)
+    if lfit:
+        info = (res["models"].get(name) or {}).get("l_finetune") or {}
+        txt = describe_model(base, res)
+        if info:
+            txt += (f" Length fine-tune: the pendulum length was fitted together with the damping law, starting from "
+                    f"this model and the calibrated $l={_num(info['l0'])}$~m (bounded to a factor "
+                    f"${_num(1 + info['span'], 3)}$): $l={_num(info['l'])}$~m "
+                    f"(${info['change_pct']:+.2f}$\\,\\%).")
+        info = (res["models"].get(name) or {}).get("inertia") or {}
+        if info:
+            leq = ", ".join(f"$l_{{eq}}={_num(e['l_eq'])}$~m at $L={_num(e['L'])}$~m, $m={_num(e['m'])}$~kg"
+                            for e in info.get("l_eq", []))
+            txt += (" Inertia function: the swing equation is divided by $J=k\\,mL^2+n$, with the cable length $L$ "
+                    "and the load mass $m$ of every record as measured; $k$" + (" and $n$" if info["fit_n"] else "")
+                    + " were fitted together with the damping law, starting from this model"
+                    + ("" if info["fit_n"] else " (one length and mass only: $n=0$)")
+                    + f": $k={_num(info['k'])}$, $n={_num(info['n'])}$~kg\\,m$^2$" + (f" ({leq})." if leq else "."))
+        return txt
     fam = _family(name)
     cfg = res["config"]
     Om = res.get("Omega")
@@ -522,6 +544,10 @@ def write_model_report(res: dict, records: Sequence[Record], preds: dict, out: P
           f"{', '.join(map(str, cfg.get('nn_hidden', [])))} \\\\",
           f"Iteration limits (baseline / fixed / joint) & {cfg.get('max_iter_baseline')} / {cfg.get('max_iter_fixed')} / "
           f"{cfg.get('max_iter_joint')} \\\\",
+          f"PI-TS rule consequents & {cfg.get('ts_consequent', 'constant')} \\\\",
+          "PI-TS stopping rule & " + ("iteration limits" if cfg.get("ts_stop", "objective") == "iterations" else
+                                      f"{cfg.get('ts_stop', 'objective')} $<$ {_num(cfg.get('ts_stop_tol', 1e-10))}, "
+                                      f"{cfg.get('ts_stop_patience', 2)} times") + " \\\\",
           f"RK4 substeps per sample & {cfg.get('substeps')} \\\\",
           f"Selection tolerance (of validation minimum) & {cfg.get('selection_tolerance')} \\\\"]
     if calib.get("rail_length"):

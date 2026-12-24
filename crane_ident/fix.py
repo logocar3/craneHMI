@@ -163,7 +163,9 @@ def fix_run(meta: dict, data: dict[str, np.ndarray], *, tol_deg: float = 0.05, p
     if k0 is None:
         k0 = 0
     info: dict[str, Any] = {"name": f"{spec['id']}_r{int(meta.get('rep', 1)):02d}", "file": Path(meta.get("file", "")).stem,
-                            "split": split, "kind": spec.get("excitation", {}).get("type", "hold"),
+                            "split": split, "kind": ("pump" if spec.get("startup") and (meta.get("plan") or {})
+                                                     .get("startup") and spec.get("excitation", {}).get("type", "hold")
+                                                     == "hold" else spec.get("excitation", {}).get("type", "hold")),
                             "released": bool(released), "initial_angle": spec.get("initial_angle")}
     # 1. starting angle
     if released:

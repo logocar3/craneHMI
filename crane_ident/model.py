@@ -8,6 +8,8 @@ Implements Section II-IV of the manuscript (docs/PI_TS_unknown_damping_manuscrip
     - ``ConstantLaw``     d = c * omega                     (local fitted-d baseline, K = 1)
     - ``ParametricLaw``   d = bv*w + bq*|w|*w + bc*tanh(w/eps) (conventional physical friction)
     - ``TriangularLaw``   d = rho_hat_K(|w|) * w, rho_hat_K = sum_j mu_j(|w|; xi) eta_j    (12)
+                          (zero-order rules); with ``consequent="linear"`` first-order rules, the local
+                          model of rule j a line through (xi_j, eta_j): eta_j + s_j (|w| - xi_j)
     - ``GaussianLaw``     the same with normalised Gaussian memberships (widths from the input range, or fitted)
     - ``OracleLaw``       the hidden benchmark law (3), synthetic data only
 * recursive output-error simulation: RK4 with ``substeps`` steps per sample and linearly
@@ -73,6 +75,22 @@ class Record:
         return np.arange(self.n) * self.dt
 
 
+GEOMETRY_KEYS = ("cable_length_m", "load_mass_kg")
+
+
+def record_geometry(record: Record) -> tuple[float, float]:
+    """(cable length [m], load mass [kg]) of a record as measured (``meta``), NaN where not known."""
+    out = []
+    for k in GEOMETRY_KEYS:
+        v = record.meta.get(k)
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            v = math.nan
+        out.append(v if math.isfinite(v) and v > 0 else math.nan)
+    return out[0], out[1]
+
+
 class Batch:
     """Records padded to a common length, with per-record weights of the objective (22)."""
 
@@ -100,6 +118,10 @@ class Batch:
             self.mask[e, :r.n] = True
         self.theta0 = np.array([r.theta0 for r in records], dtype=float)
         self.omega0 = np.array([r.omega0 for r in records], dtype=float)
+        # measured cable length [m] and load mass [kg] of every record (NaN where not known), for a plant with an
+        # inertia function (``Plant.inertia_k``)
+        geo = np.array([record_geometry(r) for r in records], dtype=float).reshape(E, 2)
+        self.cable, self.mass = geo[:, 0], geo[:, 1]
         # Acceleration at the 2S+1 RK4 stage instants of every sample interval, shape (N-1, 2S+1, E).
         S = self.substeps
         frac = np.arange(2 * S + 1) / (2.0 * S)
@@ -250,14 +272,31 @@ class TriangularLaw(Law):
     Parameters: q (K values, eta_j = dmin + (dmax-dmin) sigmoid(q_j)) followed, when
     ``learn_knots``, by r (K-2 values; r_{K-1} = 0) that set the knot gaps through a softmax.
     Speeds beyond Omega use the last shoulder (constant extrapolation).
+
+    Rule consequents (``consequent``):
+
+    * ``"constant"`` (zero-order TS, the manuscript): rule j says rho_d = eta_j, so rho_hat_K is the
+      piecewise-linear interpolant of the eta_j;
+    * ``"linear"`` (first-order TS): rule j says rho_d = v_j(z) = eta_j + s_j (z_c - xi_j), a line through
+      (xi_j, eta_j), z_c = min(z, Omega), and rho_hat_K = sum_j mu_j(z) v_j(z). K more parameters u_j (after the
+      knot parameters) give the slopes s_j = R_j tanh(u_j) / h_j with the reach h_j = the larger gap next to
+      xi_j and the room R_j = min(eta_j - dmin, dmax - eta_j),
+      so every local line stays within [dmin, dmax] over its reach xi_j -+ h_j, which covers the support of its
+      triangle (``GaussianLaw`` clamps the local value to it), and rho_hat_K stays a blend of values within the
+      bounds.
+      Since mu_j(xi_j) = 1 with triangles, rho_hat_K(xi_j) = eta_j still; between the knots it is piecewise
+      quadratic. u_j = 0 gives the zero-order law.
     """
 
     name = "triangular"
+    CONSEQUENTS = ("constant", "linear")
 
     def __init__(self, K: int, omega_max: float = 2.0, *, learn_knots: bool = True, knots=None,
-                 dmin=0.001, dmax=2.0, delta=0.005):
+                 dmin=0.001, dmax=2.0, delta=0.005, consequent: str = "constant"):
         if K < 2:
             raise ValueError("K must be >= 2")
+        if consequent not in self.CONSEQUENTS:
+            raise ValueError(f"unknown consequent {consequent!r} ({', '.join(self.CONSEQUENTS)})")
         self.K = int(K)
         self.Omega = float(omega_max)
         self.dmin, self.dmax, self.delta = float(dmin), float(dmax), float(delta)
@@ -265,7 +304,10 @@ class TriangularLaw(Law):
         if knots is None:
             knots = np.linspace(0.0, self.Omega, self.K)
         self.fixed_knots = np.asarray(knots, dtype=float)
-        self.n_params = self.K + (self.K - 2 if self.learn_knots else 0)
+        self.consequent = consequent
+        self.linear = consequent == "linear"
+        self._slope_at = self.K + (self.K - 2 if self.learn_knots else 0)   # first slope parameter
+        self.n_params = self._slope_at + (self.K if self.linear else 0)
 
     # -- parameterisation -----------------------------------------------------------------------
     def eta(self, P):
@@ -287,16 +329,46 @@ class TriangularLaw(Law):
         return np.concatenate([np.zeros((B, 1)), np.cumsum(gaps, axis=1)[:, :-1], np.full((B, 1), self.Omega)],
                               axis=1)
 
-    def init_params(self, eta, knots=None) -> np.ndarray:
+    @staticmethod
+    def reach(xi):
+        """h_j: the larger of the two gaps next to knot j (one gap at the ends), shape (B, K)."""
+        gaps = np.diff(xi, axis=1)                                          # (B, K-1)
+        left = np.concatenate([gaps[:, :1], gaps], axis=1)
+        right = np.concatenate([gaps, gaps[:, -1:]], axis=1)
+        return np.maximum(left, right)
+
+    def _room(self, eta):
+        return np.minimum(eta - self.dmin, self.dmax - eta)
+
+    def slopes(self, P):
+        """s_j of the linear rule consequents (zeros for constant consequents), shape (B, K)."""
+        P = np.atleast_2d(P)
+        if not self.linear:
+            return np.zeros((P.shape[0], self.K))
+        u = P[:, self._slope_at:self._slope_at + self.K]
+        return self._room(self.eta(P)) / self.reach(self.knots(P)) * np.tanh(u)
+
+    def init_params(self, eta, knots=None, slopes=None) -> np.ndarray:
+        """Parameters for the rule values ``eta`` at ``knots`` (and, with linear consequents, the slopes
+        ``slopes``, clipped to the admissible range; None: zero slopes)."""
         eta = np.broadcast_to(np.asarray(eta, dtype=float), (self.K,))
         q = _logit((eta - self.dmin) / (self.dmax - self.dmin))
-        if not self.learn_knots:
-            return q
         knots = self.fixed_knots if knots is None else np.asarray(knots, dtype=float)
-        gaps = np.diff(knots)
-        p = np.clip((gaps - self.delta) / (self.Omega - (self.K - 1) * self.delta), 1e-9, None)
-        r = np.log(p) - np.log(p[-1])
-        return np.concatenate([q, r[:-1]])
+        parts = [q]
+        if self.learn_knots:
+            gaps = np.diff(knots)
+            p = np.clip((gaps - self.delta) / (self.Omega - (self.K - 1) * self.delta), 1e-9, None)
+            r = np.log(p) - np.log(p[-1])
+            parts.append(r[:-1])
+        if self.linear:
+            u = np.zeros(self.K)
+            if slopes is not None:
+                eta_b = self.eta(q)[0]                                       # eta as the law will see it
+                s_max = self._room(eta_b) / self.reach(knots[None])[0]
+                u = np.arctanh(np.clip(np.broadcast_to(np.asarray(slopes, dtype=float), (self.K,)) / s_max,
+                                       -0.95, 0.95))
+            parts.append(u)
+        return np.concatenate(parts)
 
     @staticmethod
     def initial_partition(K: int, Omega: float, power: float, delta: float = 0.005) -> np.ndarray:
@@ -312,12 +384,20 @@ class TriangularLaw(Law):
         inv = (1.0 / np.maximum(np.diff(xi, axis=1), 1e-12))[:, None, :]
         slope = np.diff(eta, axis=1)[:, None, :]
         base = eta[:, :1]                       # (B, 1)
+        linear, Om = self.linear, self.Omega
+        if linear:
+            eta3, xi3, s3 = eta[:, None, :], xi[:, None, :], self.slopes(P)[:, None, :]
 
         class _E:
             @staticmethod
             def rho_abs(z):                     # z: (B, E)
+                # ramps r_i in [0, 1] over the intervals: mu_j = r_{j-1} - r_j (r_{-1} = 1, r_{K-1} = 0), so
+                # sum_j mu_j v_j = v_0 + sum_i r_i (v_{i+1} - v_i)
                 ramps = np.clip((z[:, :, None] - left) * inv, 0.0, 1.0)
-                return base + (ramps * slope).sum(axis=2)
+                if not linear:
+                    return base + (ramps * slope).sum(axis=2)
+                v = eta3 + s3 * (np.clip(z, 0.0, Om)[:, :, None] - xi3)       # local values (B, E, K)
+                return v[:, :, 0] + (ramps * np.diff(v, axis=2)).sum(axis=2)
 
             @staticmethod
             def d(om):
@@ -336,13 +416,24 @@ class TriangularLaw(Law):
         return mu
 
     def regularization(self, P):
-        """sqrt of the terms of eq. (23): (eta_{j+1}-eta_j) / ((dmax-dmin) sqrt(dxi_j / Omega))."""
+        """sqrt of the terms of eq. (23): (eta_{j+1}-eta_j) / ((dmax-dmin) sqrt(dxi_j / Omega)), the squared
+        slope of the interpolant integrated over each interval (times Omega / (dmax-dmin)^2). Linear consequents
+        add the slopes of the local lines on the same scale, over their reach: s_j sqrt(h_j Omega) / (dmax-dmin)."""
         eta, xi = self.eta(P), self.knots(P)
-        return np.diff(eta, axis=1) / ((self.dmax - self.dmin) * np.sqrt(np.diff(xi, axis=1) / self.Omega))
+        span = self.dmax - self.dmin
+        reg = np.diff(eta, axis=1) / (span * np.sqrt(np.diff(xi, axis=1) / self.Omega))
+        if not self.linear:
+            return reg
+        local = self.slopes(P) * np.sqrt(self.reach(xi) * self.Omega) / span
+        return np.concatenate([reg, local], axis=1)
 
     def describe(self, p):
-        return {"K": self.K, "Omega": self.Omega, "learn_knots": self.learn_knots,
-                "xi": [float(v) for v in self.knots(p)[0]], "eta": [float(v) for v in self.eta(p)[0]]}
+        out = {"K": self.K, "Omega": self.Omega, "learn_knots": self.learn_knots,
+               "xi": [float(v) for v in self.knots(p)[0]], "eta": [float(v) for v in self.eta(p)[0]],
+               "consequent": self.consequent}
+        if self.linear:
+            out["slope"] = [float(v) for v in self.slopes(p)[0]]
+        return out
 
 
 class GaussianLaw(TriangularLaw):
@@ -369,8 +460,10 @@ class GaussianLaw(TriangularLaw):
     WIDTH_LOG = 3.0                     # fitted widths stay within width0 * exp(+-3) = 0.05 ... 20 x width0
 
     def __init__(self, K: int, omega_max: float = 2.0, *, learn_knots: bool = True, knots=None, dmin=0.001,
-                 dmax=2.0, delta=0.005, learn_width: bool = False, width: float | None = None):
-        super().__init__(K, omega_max, learn_knots=learn_knots, knots=knots, dmin=dmin, dmax=dmax, delta=delta)
+                 dmax=2.0, delta=0.005, learn_width: bool = False, width: float | None = None,
+                 consequent: str = "constant"):
+        super().__init__(K, omega_max, learn_knots=learn_knots, knots=knots, dmin=dmin, dmax=dmax, delta=delta,
+                         consequent=consequent)
         self.learn_width = bool(learn_width)
         self.width0 = float(width) if width else self.default_width(self.K, self.Omega)
         self.n_params += self.K if self.learn_width else 0
@@ -387,8 +480,8 @@ class GaussianLaw(TriangularLaw):
         L = self.WIDTH_LOG
         return self.width0 * np.exp(L * np.tanh(P[:, -self.K:] / L))
 
-    def init_params(self, eta, knots=None, widths=None) -> np.ndarray:
-        p = super().init_params(eta, knots)
+    def init_params(self, eta, knots=None, widths=None, slopes=None) -> np.ndarray:
+        p = super().init_params(eta, knots, slopes)
         if not self.learn_width:
             return p
         L = self.WIDTH_LOG
@@ -401,13 +494,19 @@ class GaussianLaw(TriangularLaw):
         xi = self.knots(P)[:, None, :]
         inv2 = 0.5 / self.widths(P)[:, None, :] ** 2
         Om = self.Omega
+        linear = self.linear
+        if linear:              # local lines, clamped to their reach (the Gaussians never vanish)
+            s3 = self.slopes(P)[:, None, :]
+            h3 = self.reach(self.knots(P))[:, None, :]
 
         class _E:
             @staticmethod
             def rho_abs(z):                     # z: (B, E)
-                e = -((np.minimum(z, Om)[:, :, None] - xi) ** 2) * inv2
+                dz = np.minimum(z, Om)[:, :, None] - xi
+                e = -(dz ** 2) * inv2
                 w = np.exp(e - e.max(axis=2, keepdims=True))     # normalised in a numerically safe way
-                return (w * eta).sum(axis=2) / w.sum(axis=2)
+                v = eta + s3 * np.minimum(np.maximum(dz, -h3), h3) if linear else eta
+                return (w * v).sum(axis=2) / w.sum(axis=2)
 
             @staticmethod
             def d(om):
@@ -525,14 +624,152 @@ class NeuralLaw(Law):
 
 # ----------------------------------------------------------------------------------------------
 # Simulation
+class LengthFitLaw(Law):
+    """A damping law with the pendulum length as one more parameter (the last, ``q``), for fitting the length and
+    the damping law together: ``l = l0 exp(c tanh q)``, ``c = ln(1 + span)``, so ``l`` stays between
+    ``l0 / (1 + span)`` and ``l0 (1 + span)`` and ``q = 0`` is ``l0``, the length of the plant. The evaluator's
+    ``inv_length`` (``l0 / l``, shape (B, 1)) multiplies the plant's ``1 / l`` in the simulation."""
+
+    def __init__(self, law: Law, l0: float, span: float = 0.2):
+        if not span > 0:
+            raise ValueError(f"span must be positive, got {span}")
+        self.law, self.l0, self.span = law, float(l0), float(span)
+        self.c = math.log(1.0 + self.span)
+        self.n_params = law.n_params + 1
+        self.name = law.name + "+l"
+        self.Omega = getattr(law, "Omega", None)
+
+    def evaluator(self, P):
+        P = _params(P)
+        ev = self.law.evaluator(P[:, :-1])
+        inv = np.exp(-self.c * np.tanh(P[:, -1:]))
+
+        class _E:
+            d = staticmethod(ev.d)
+            inv_length = inv
+        return _E()
+
+    def regularization(self, P):
+        return self.law.regularization(_params(P)[:, :-1])
+
+    def length(self, p) -> float:
+        """The pendulum length [m] of one parameter vector."""
+        return float(self.l0 * math.exp(self.c * math.tanh(float(np.ravel(p)[-1]))))
+
+    @staticmethod
+    def q_of(l: float, l0: float, span: float) -> float:
+        """The length parameter ``q`` of length ``l`` (inverse of ``length``)."""
+        x = math.log(l / l0) / math.log(1.0 + span)
+        return float(np.arctanh(np.clip(x, -0.999999, 0.999999)))
+
+    def describe(self, p):
+        p = np.ravel(p)
+        return {**self.law.describe(p[:-1]), "l": self.length(p), "l0": self.l0, "span": self.span}
+
+
+class InertiaLaw(Law):
+    """A damping law with the inertia function ``J = k x + n``, ``x = m L^2``, as one or two more parameters (the
+    last ones), for fitting it together with the damping law on records of measured cable length ``L`` and load
+    mass ``m`` (``Plant.inertia_k``). ``k = k0 exp(c tanh q_k)``, ``c = ln(1 + span)``, so ``k`` stays between
+    ``k0 / (1 + span)`` and ``k0 (1 + span)``; ``n = k0 x_ref tanh(q_n)`` (an extra inertia of at most the load's
+    own at the reference ``x_ref``, either sign); ``q = 0`` is ``k = k0``, ``n = 0``. Without ``fit_n`` (one length
+    and mass only, where ``k`` and ``n`` cannot be told apart) ``n`` stays 0. The evaluator's ``inertia`` is
+    ``(k, n)`` (shapes (B, 1)); the simulation turns it into ``1 / l_eq = m L / J`` per record."""
+
+    def __init__(self, law: Law, k0: float, x_ref: float, span: float = 0.5, fit_n: bool = True):
+        if not span > 0:
+            raise ValueError(f"span must be positive, got {span}")
+        if not (k0 > 0 and x_ref > 0):
+            raise ValueError(f"k0 and x_ref must be positive, got {k0}, {x_ref}")
+        self.law, self.k0, self.x_ref, self.span, self.fit_n = law, float(k0), float(x_ref), float(span), bool(fit_n)
+        self.c = math.log(1.0 + self.span)
+        self.extra = 2 if self.fit_n else 1
+        self.n_params = law.n_params + self.extra
+        self.name = law.name + "+J"
+        self.Omega = getattr(law, "Omega", None)
+
+    def _kn(self, P):
+        m = self.law.n_params
+        k = self.k0 * np.exp(self.c * np.tanh(P[:, m:m + 1]))
+        n = self.k0 * self.x_ref * np.tanh(P[:, m + 1:m + 2]) if self.fit_n else 0.0 * k
+        return k, n
+
+    def evaluator(self, P):
+        P = _params(P)
+        ev = self.law.evaluator(P[:, :self.law.n_params])
+        kn = self._kn(P)
+
+        class _E:
+            d = staticmethod(ev.d)
+            inertia = kn
+        return _E()
+
+    def regularization(self, P):
+        return self.law.regularization(_params(P)[:, :self.law.n_params])
+
+    def values(self, p) -> tuple[float, float]:
+        """(k, n) of one parameter vector."""
+        k, n = self._kn(np.atleast_2d(np.asarray(p, dtype=float)))
+        return float(np.ravel(k)[0]), float(np.ravel(n)[0])
+
+    def describe(self, p):
+        p = np.ravel(p)
+        k, n = self.values(p)
+        return {**self.law.describe(p[:self.law.n_params]), "k": k, "n": n, "k0": self.k0, "x_ref": self.x_ref,
+                "span": self.span, "fit_n": self.fit_n}
+
+
+def inertia_inv_length(k, n, batch: "Batch", plant: "Plant"):
+    """``1 / l_eq = m L / J`` of every record, ``J = k m L^2 + n`` (the swing equation divided by ``J``: gravity
+    ``m g L``, coupling ``m a L``), from the record's measured cable length ``L`` and load mass ``m`` (``plant.mass``
+    where the record has none). Records without a cable length keep ``1 / plant.l``. ``k``, ``n``: floats or
+    (B, 1) arrays (or duals); returns (E,) or (B, E). ``J`` is kept above ``0.05 k m L^2``."""
+    L = batch.cable
+    ok = np.isfinite(L)
+    m = np.where(np.isfinite(batch.mass), batch.mass, plant.mass)
+    Ls = np.where(ok, L, 1.0)
+    x = m * Ls * Ls
+    kx = k * x
+    J = np.maximum(kx + n, 0.05 * kx)
+    il = (m * Ls) / J
+    if ok.all():
+        return il
+    return il * ok + (1.0 / plant.l) * (~ok)
+
+
 # ----------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Plant:
-    """Known geometry of the swing equation."""
+    """Known geometry of the swing equation: one length ``l`` for every record or, with ``inertia_k``, the length
+    of each record from its measured cable length ``L`` and load mass ``m`` through the inertia function
+    ``J = inertia_k m L^2 + inertia_n`` (``l_eq = J / (m L)``; ``l`` is then the length of records without a
+    cable length, ``mass`` the mass of records without one)."""
 
     l: float = 0.8
     g: float = G
     linear: bool = False            # True: local small-angle model (rho_g = rho_c = 1)
+    inertia_k: float | None = None  # J = k m L^2 + n [kg m^2]; None: no inertia function, ``l`` for every record
+    inertia_n: float = 0.0
+    mass: float = 1.0               # load mass [kg] of records without one (inertia function only)
+
+    def inv_length(self, batch: "Batch"):
+        """``1 / l`` of the swing equation: a float, or one per record (E,) with an inertia function."""
+        if self.inertia_k is None:
+            return 1.0 / self.l
+        return inertia_inv_length(self.inertia_k, self.inertia_n, batch, self)
+
+    def equivalent_length(self, L: float | None, m: float | None = None) -> float:
+        """``l_eq`` of a cable length ``L`` [m] and load mass ``m`` [kg] (``l`` without an inertia function or L)."""
+        if self.inertia_k is None or L is None or not L > 0:
+            return float(self.l)
+        m = float(m) if m is not None and m > 0 else self.mass
+        return float(max(self.inertia_k * m * L * L + self.inertia_n, 0.05 * self.inertia_k * m * L * L) / (m * L))
+
+    def to_dict(self) -> dict:
+        out = {"l": float(self.l), "g": float(self.g), "linear": bool(self.linear)}
+        if self.inertia_k is not None:
+            out.update(inertia_k=float(self.inertia_k), inertia_n=float(self.inertia_n), mass=float(self.mass))
+        return out
 
 
 def simulate(law: Law, P: np.ndarray, batch: Batch, plant: Plant, *, return_omega: bool = False):
@@ -548,7 +785,14 @@ def _simulate(law: Law, P: np.ndarray, batch: Batch, plant: Plant, return_omega:
     P = np.atleast_2d(np.asarray(P, dtype=float))
     B, E, N, S = P.shape[0], batch.E, batch.N, batch.substeps
     ev = law.evaluator(P)
-    gl, il = plant.g / plant.l, 1.0 / plant.l
+    il = plant.inv_length(batch)
+    inertia = getattr(ev, "inertia", None)      # InertiaLaw: (k, n) per parameter row, 1/l per record (B, E)
+    if inertia is not None:
+        il = inertia_inv_length(*inertia, batch, plant)
+    inv = getattr(ev, "inv_length", None)       # LengthFitLaw: l0 / l per parameter row (B, 1)
+    if inv is not None:
+        il = il * np.asarray(inv, dtype=float)
+    gl = plant.g * il
     h = batch.dt / S
     h2, h6 = 0.5 * h, h / 6.0
     th = np.broadcast_to(batch.theta0, (B, E)).astype(float).copy()
@@ -639,9 +883,11 @@ class FitResult:
     history: list[float]
     label: str = ""
     plant: Plant | None = None
+    stop_reason: str = ""           # why fit_lm stopped (STOP_REASONS)
 
     def describe(self) -> dict[str, Any]:
         return {"label": self.label, "objective": self.objective, "iterations": self.iterations,
+                "stop_reason": self.stop_reason,
                 "evaluations": self.evaluations, "seconds": self.seconds, "p": [float(v) for v in self.p],
                 **self.law.describe(self.p)}
 
@@ -690,11 +936,28 @@ class Objective:
         return np.einsum("bm,bm->b", r, r)
 
 
+STOP_CRITERIA = ("iterations", "objective", "step", "gradient")
+STOP_REASONS = ("max_iter", "objective", "step", "gradient", "stalled", "no_parameters")
+
+
 def fit_lm(objective: Objective, p0: np.ndarray, *, max_iter=100, fd_step=1e-4, tol=1e-10,
            mu0=1e-3, label="", trial_factors=(0.1, 1.0, 10.0, 100.0), log: Callable | None = None,
            progress: Callable[[int, float], None] | None = None, jacobian: str = "ad",
-           max_step: float = 10.0) -> FitResult:
+           max_step: float = 10.0, stop: str = "objective", patience: int = 2) -> FitResult:
     """Scaled damped Gauss-Newton (Marquardt); only decreasing steps.
+
+    Stopping (``stop``, besides ``max_iter`` and a stalled fit - no candidate lowers J until the damping mu
+    exceeds 1e10):
+
+    * ``"iterations"``: only those two, every fit runs ``max_iter`` iterations unless it stalls;
+    * ``"objective"``: the relative decrease of J of an accepted step, (J_old - J_new) / J_old, is below ``tol``;
+    * ``"step"``: the largest change of a parameter (logit / log / weight units) in an accepted step is below
+      ``tol``;
+    * ``"gradient"``: the scaled gradient max_i |g_i| / sqrt(H_ii J) is below ``tol`` (g = J_r^T r, H = J_r^T J_r:
+      the relative decrease a Gauss-Newton step along each parameter alone could give is about its square);
+
+    each ``patience`` consecutive times (``"gradient"`` is tested before a step, its count is reset by any
+    test above ``tol``). ``FitResult.stop_reason`` tells which rule ended the fit.
 
     ``jacobian``: "ad" - exact Jacobian by forward-mode automatic differentiation through the simulation
     (objectives with ``residuals_and_jacobian``; others fall back to "fd"); "fd" - central differences.
@@ -706,6 +969,9 @@ def fit_lm(objective: Objective, p0: np.ndarray, *, max_iter=100, fd_step=1e-4, 
     ``progress(iteration, objective)`` is called after every iteration (for progress reports)."""
     if jacobian not in ("ad", "fd"):
         raise ValueError(f"jacobian must be 'ad' or 'fd', got {jacobian!r}")
+    if stop not in STOP_CRITERIA:
+        raise ValueError(f"stop must be one of {', '.join(STOP_CRITERIA)}, got {stop!r}")
+    patience = max(int(patience), 1)
     use_ad = jacobian == "ad" and hasattr(objective, "residuals_and_jacobian")
     t0 = time.perf_counter()
     law = objective.law
@@ -716,10 +982,11 @@ def fit_lm(objective: Objective, p0: np.ndarray, *, max_iter=100, fd_step=1e-4, 
     history = [J_val]
     if n == 0:
         return FitResult(law, p, J_val, 0, objective.evaluations, time.perf_counter() - t0, history, label,
-                         objective.plant)
+                         objective.plant, "no_parameters")
     mu = mu0
     it = 0
     small = 0
+    reason = "max_iter"
     for it in range(1, max_iter + 1):
         if use_ad:
             r, Jac = objective.residuals_and_jacobian(p)                 # exact (m, n)
@@ -734,6 +1001,13 @@ def fit_lm(objective: Objective, p0: np.ndarray, *, max_iter=100, fd_step=1e-4, 
         g = Jac.T @ r
         dH = np.diag(H).copy()
         dH[dH <= 0] = 1e-12
+        if stop == "gradient":
+            gs = float(np.max(np.abs(g) / np.sqrt(dH * max(J_val, 1e-300))))
+            small = small + 1 if gs < tol else 0
+            if small >= patience:
+                reason = "gradient"
+                it -= 1                         # converged before this iteration's step
+                break
         cands = []
         for f_ in trial_factors:
             m_ = mu * f_
@@ -750,23 +1024,27 @@ def fit_lm(objective: Objective, p0: np.ndarray, *, max_iter=100, fd_step=1e-4, 
         best = int(np.argmin(Jc))
         if Jc[best] < J_val:
             rel = (J_val - Jc[best]) / max(J_val, 1e-300)
+            dp_max = float(np.max(np.abs(Pc[best] - p)))
             p, r, J_val = Pc[best], Rc[best], float(Jc[best])
             mu = max(cands[best][0] * 0.3, 1e-9)
             history.append(J_val)
-            small = small + 1 if rel < tol else 0
-            if small >= 2:
-                break
+            if stop in ("objective", "step"):
+                small = small + 1 if (rel if stop == "objective" else dp_max) < tol else 0
+                if small >= patience:
+                    reason = stop
+                    break
         else:
             mu = mu * 1000.0
             history.append(J_val)
             if mu > 1e10:
+                reason = "stalled"
                 break
         if log is not None:
             log(f"{label} it {it} J={J_val:.6g} mu={mu:.2g}")
         if progress is not None:
             progress(it, J_val)
     return FitResult(law, p, J_val, it, objective.evaluations, time.perf_counter() - t0, history, label,
-                     objective.plant)
+                     objective.plant, reason)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -810,7 +1088,8 @@ def window_records(records: Sequence[Record], horizon_s: float, overlap: float =
             out.append(Record(name=f"{r.name}@{i * r.dt:g}", split=r.split, dt=r.dt, a=r.a[i:i + m], y=r.y[i:i + m],
                               theta0=th0, omega0=om0, kind=r.kind, group=r.group,
                               y_true=None if r.y_true is None else r.y_true[i:i + m],
-                              meta={"parent": idx, "start_s": i * r.dt}, weight=w))
+                              meta={"parent": idx, "start_s": i * r.dt,
+                                    **{k: r.meta[k] for k in GEOMETRY_KEYS if k in r.meta}}, weight=w))
     return out
 
 
@@ -841,6 +1120,6 @@ def sensitivity_indicator(law: TriangularLaw, p, omega_pred: Sequence[np.ndarray
     return (om[:, None] ** 2 * mu ** 2).mean(axis=0)
 
 
-__all__ = ["Batch", "ConstantLaw", "DEG", "FitResult", "G", "Law", "Objective", "OracleLaw", "ParametricLaw",
-           "GaussianLaw", "Plant", "Record", "TriangularLaw", "fit_lm", "predict", "rmse_deg", "sensitivity_indicator",
+__all__ = ["Batch", "ConstantLaw", "DEG", "FitResult", "G", "GEOMETRY_KEYS", "InertiaLaw", "Law", "LengthFitLaw",
+           "Objective", "OracleLaw", "ParametricLaw", "GaussianLaw", "Plant", "STOP_CRITERIA", "inertia_inv_length", "record_geometry", "Record", "TriangularLaw", "fit_lm", "predict", "rmse_deg", "sensitivity_indicator",
            "simulate", "ts_rule_field", "window_records", "window_rmse_deg"]

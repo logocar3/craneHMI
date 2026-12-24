@@ -12,6 +12,18 @@
 # start: "center" | {fraction: 0..1} | absolute rail coordinate s [m] (0 = left end stop).
 # Multisine amplitudes keep the manuscript ratios (a1-a3); "level" scales the largest admissible
 # amplitude (rail travel, speed, acceleration and a predicted swing <= swing_limit_deg).
+# pump: starts from rest, oscillates the cart at the pendulum frequency for `cycles` periods (C2 ramps of
+# `ramp_cycles` up and down) to swing the pole up to about `target_deg`, then holds the cart and records the free
+# decay. The plan uses a damping guess (`damping: {viscous, coulomb, eps}`, defaults in trajectories.PUMP_DAMPING)
+# and the nominal pole.l_eff_nominal (`l` overrides it); after every pump the runner measures the angle reached and
+# the free swing period and adapts the damping scale and the length of the next plans (`adapt: false` turns it off).
+# The angle reached is approximate; the records start exactly at rest.
+# startup: {type: pump, target_deg: N, ...} (same keys as the pump excitation) puts that pump before the excitation
+# of any swing experiment (hold, multisine, pulse) instead of a hand release: the pole starts at rest, is pumped up
+# to about N deg and the excitation follows at once (planned for a start at N deg); the record starts at rest and
+# includes the pump. The end conditions count from the end of the pump; the runner adapts the next pumps as above.
+# Leave initial_angle at rest. The *_PUMP experiments below are hands-free versions of the manuscript ones, off by
+# default (tick them in the Experiments tab).
 
 name: PI-TS unknown-damping identification, laboratory rig
 defaults:
@@ -76,6 +88,17 @@ experiments:
     split: id
     title: Multisine a1 from rest, high amplitude
     excitation: {type: multisine, signal: a1, duration: 40.0, ramp: 3.0, level: 1.0}
+  - {id: PUMP_10, group: damping, split: id, title: Pumped from rest to about 10 deg, free decay,
+     excitation: {type: pump, target_deg: 10, cycles: 5}}
+  - {id: PUMP_25, group: damping, split: id, title: Pumped from rest to about 25 deg, free decay,
+     excitation: {type: pump, target_deg: 25, cycles: 5}}
+  - id: MS_A1_PUMP12
+    group: damping
+    split: id
+    title: Multisine a1 after a pump to about 12 deg
+    enabled: false
+    startup: {type: pump, target_deg: 12, cycles: 5}
+    excitation: {type: multisine, signal: a1, duration: 40.0, ramp: 3.0, level: 0.7}
 
   # ------------------------------------------------------------------ validation (model selection)
   - id: PULSE_P15
@@ -90,6 +113,15 @@ experiments:
     split: val
     title: Multisine a2 from rest, low amplitude
     excitation: {type: multisine, signal: a2, duration: 40.0, ramp: 3.0, level: 0.4}
+  - {id: PUMP_18, group: damping, split: val, title: Pumped from rest to about 18 deg, free decay,
+     excitation: {type: pump, target_deg: 18, cycles: 5}}
+  - id: PULSE_PUMP15
+    group: damping
+    split: val
+    title: Transport pulse after a pump to about 15 deg
+    enabled: false
+    startup: {type: pump, target_deg: 15, cycles: 5}
+    excitation: {type: pulse, distance: 0.5, period: 3.0}
 
   # ------------------------------------------------------------------ test (held out)
   - id: MS_A3_M08
@@ -97,6 +129,13 @@ experiments:
     split: test
     title: Multisine a3 from -8 deg (manuscript)
     initial_angle: -8
+    excitation: {type: multisine, signal: a3, duration: 40.0, ramp: 3.0, level: 0.7}
+  - id: MS_A3_PUMP08
+    group: damping
+    split: test
+    title: Multisine a3 after a pump to about 8 deg
+    enabled: false
+    startup: {type: pump, target_deg: 8, cycles: 5}
     excitation: {type: multisine, signal: a3, duration: 40.0, ramp: 3.0, level: 0.7}
   - {id: FD_P30, group: damping, split: test, title: Free decay +30 deg (manuscript), initial_angle: 30, excitation: {type: hold}}
   - {id: FD_M15, group: damping, split: test, title: Free decay -15 deg, initial_angle: -15, excitation: {type: hold}}

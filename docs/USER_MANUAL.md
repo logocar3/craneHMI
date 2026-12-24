@@ -16,10 +16,11 @@ terminal, in separate processes, and shows each command line, so you can copy it
 | Tab | What it does |
 |---|---|
 | Start | the steps in order, one button each |
-| Data | the recording sessions: backend, experiments per split, analyses already made. **Select the sessions to analyse.** With none selected, the analyses use all of `data/runs`. |
+| Data | the recording sessions: backend, cable length, pendulum length and load set by hand, experiments per split, analyses already made. **Select the sessions to analyse.** With none selected, the analyses use all of `data/runs`. *Set session parameters…* writes physical parameters into every recording of the selected sessions (and, if ticked, of their `_fix` copies): cable length, equivalent pendulum length `l`, load mass and a load description. Only the ticked parameters change (editing a value ticks it), and only the metadata changes. The sensor's measured cable length is kept (`cable.measured`); setting the cable length to its lowest value (*measured*) restores it, and the lowest value or an empty text clears the other parameters. The values are stored in each recording's JSON (`cable`, `parameters`) with the time and the note. The identification still calibrates `l` from the free decays unless `--no-l-detect` is given, which starts from the set length (and can fine-tune it with `--l-finetune`); the set values go into the model files and the Transfer tab. *Fix selected sessions…* writes the cleaned copies `<session>_fix` of the selected sessions (section 1b; it runs in Tools → Fix recordings, with its log, asks before replacing an existing copy, and selects the new copies when it is done). |
 | Identify | swing only (φ), cart + swing (x + φ), friction maps, synthetic benchmark. Every command-line option is a field, with its help underneath. *Run*, *Stop*, the log, *Open output folder*, *Show results*, *Open report PDF*. |
 | Results φ | the swing results viewer, the same as `results_gui.py` |
 | Results x + φ | the joint results viewer: closed-loop simulation against the measurement (θ, s, u) for each record, the friction and damping laws, J per model, errors per record, the summary and the angle-sign check |
+| Transfer | a saved model with changed physical constants (pendulum length, load mass) simulated on other sessions and compared with them (section 6) |
 | Documents | the method documents and the reports of every run: *Compile* (latexmk), *Open PDF*, *Edit .tex* |
 | Tools | the operator GUI for the rig (opens in its own window), rehearsal on the simulator, deployment to the lab PC, the tests |
 | Help | this manual, the README, the experiment guide, the manuscript |
@@ -79,8 +80,10 @@ the paper's claim.
   settings. Recordings without those columns are skipped, with a `skip ...` line in the log.
 - Friction experiments are recommended. Without them the friction law is fitted only from the
   cart moves inside the swing experiments.
-- At least a few small free decays, under 6°, for the length calibration. Otherwise give the
-  length with `--l`.
+- At least a few small free decays, under 6°, for the length calibration (the free part of a
+  pumped free decay, `PUMP_*`, counts from where its swing is below 6°). Otherwise give the
+  length with `--l`, or set it for the sessions in the Data tab (*Set session parameters…*); without
+  small free decays (or with `--no-l-detect`) the analysis uses the set length, else the cable length.
 
 ## 1b. Clean the recordings first: `fix_dataset.py`
 
@@ -190,6 +193,11 @@ $py = "D:\Projects\RL\SAC\Scripts\python.exe"
 | `--H 2 3 5` | neural damping law: units per hidden layer to try (H is chosen like K) |
 | `--nn 2-layer` | which neural damping law is fitted: `2-layer` (default; two hidden tanh layers, H² + 4H + 1 parameters: 13, 22, 46), `1-layer` (3H + 1: 7, 10, 16, as in runs before 3 Dec 2026) or `none` (no neural model: faster; the documents leave the network out). Two layers make the H = 5 fits about 3–4 times slower. *nn* in the form |
 | `--l` | equivalent pendulum length [m]; the default comes from the small free decays |
+| `--no-l-detect` | do not detect the starting length from the small free decays: use `--l`, else the pendulum length set for the sessions in the Data tab (*Set session parameters…*), else their cable length (pivot to load; a load with size has a longer equivalent length, so prefer setting `l`). The same fallback is used when detection is on but no small free decay is found. The source is logged and saved (`calibration.l_source`). Combine with `--l-finetune` to start from the set length and fit it. Also for `joint`. *no l detect* in the form |
+| `--l-finetune none` | after the identification, fit the pendulum length together with the damping law: `selected` (the selected PI-TS and network) or `all` (every fitted model). Each model is refitted from its fitted law and the calibrated `l`, with `l` as one more parameter, and saved as a new model `<name>_lfit` with its own length (dotted in the Results tab, `+ l fit (<l> m)` in its label). The log, `results.json` (`l_finetune`) and the model report give the fitted length, its change and the validation error before and after. The selection of K and H is not changed. Use it when the free decays give a doubtful length (few or large decays, a length far from the cable). A length at the bound (logged) means the calibration is off by more than `--l-span`: check the data, or raise it. *l finetune* in the form |
+| `--l-span 0.5` / `--l-iter 60` | length fine-tune: `l` stays between `l/(1+span)` and `l·(1+span)`; Gauss-Newton iterations per model |
+| `--inertia none` | after the identification, make the cable length `L` and the load mass `m` of every record inputs of the model (the session parameters of the Data tab; the cable length is the hoist sensor's unless set by hand) and compute the inertia from them: the swing equation is divided by `J = k·m·L² + n`, so each record has its own equivalent length `l_eq = J/(m·L)` (gravity `m·g·L/J`, coupling `m·a·L/J`). `k` (1 for a point mass on a massless cable) and `n` [kg·m²] (hook, sensor, cable: inertia that does not grow with the load) are fitted together with the damping law, from `k = l/L` and `n = 0`. `selected` = the parametric law and the selected PI-TS and network, `all` = every fitted model; each gives a new model `<name>_J` (dash-dotted in the Results tab, `+ J(L, m) (k = …, n = …)` in its label), whose model file keeps `k`, `n` and the default mass. The log, `results.json` (`inertia`) and the model report give `k`, `n` and `l_eq` for every measured (L, m). **Needs at least two different (L, m) in the id records** to separate `k` from `n`; with one, `n = 0` and only `k` is fitted (the same as the length fine-tune). Records without a cable length keep the calibrated `l`; records without a mass use the median of the others, or 1 kg when no record has one (then `n` is per kg of load). The damping law is not divided by `J`: it stays an angular deceleration [rad/s²], the same at every length and mass. In the Transfer tab, *as identified* gives each target record the length of its own L and m. Lab only. *inertia* in the form |
+| `--inertia-span 0.5` / `--inertia-iter 60` | inertia function: `k` stays between `k₀/(1+span)` and `k₀·(1+span)` (`k₀ = l/L`), `n` within ±`k₀·m·L²` of the median record; Gauss-Newton iterations per model |
 | `--omega` | upper end Ω of the damping law's speed axis [rad/s]; the default is 1.1 × the peak swing speed |
 | `--max-seconds 60` | use at most this many seconds after the release |
 | `--filter` / `--filter-file` | derivative filters as text (copied from the Filter tab) / from a file; the default is the filters saved in the Filter tab (section 1c) |
@@ -211,7 +219,7 @@ angle-sign check says and how many records go into each split. Then run the full
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--runs`, `--backend`, `--out`, `--l` | | as for `lab` |
+| `--runs`, `--backend`, `--out`, `--l`, `--no-l-detect` | | as for `lab` |
 | `--K` | `2 3 5` | PI-TS rules, the same K in the friction and damping laws |
 | `--nn` | `1-layer` | neural friction and damping laws (one hidden layer), or `none` to leave the neural family out |
 | `--H` | `2 3 5` | hidden units of the neural laws, the same H in both |
@@ -271,6 +279,16 @@ Every run folder also has **`run_settings.json`**:
 
 It is written when the run starts, so a run that stops early still leaves a record.
 
+Every `lab`, `synthetic` and `joint` run also saves **each of its models as a file**,
+`models/<name>.json` (e.g. `models/tsnf_learned_K7.json`). One file holds everything needed to
+simulate that model again without the run folder: the damping (and friction) law and its fitted
+parameters, the pendulum length `l`, cable length and load mass (session parameters) of the
+identification, the moving mass and
+pendulum reaction of a joint model, how the records were prepared (filters, record length), the
+sessions used and the model's errors. The Transfer tab loads these files; runs made before the
+model files are read from their `results.json` / `joint_results.json` instead, and *Save ticked
+models…* writes their model files.
+
 **Several data folders: together or one at a time.** The option `--group` (*group* in the form)
 decides what happens when several folders are given:
 
@@ -306,3 +324,47 @@ compile with "?" and a note.
    record counts.
 5. `analyze.py joint --pdf` on all rig sessions, for the complete model and the cross-check of the
    damping law.
+
+## 6. Test a model on other data: Transfer tab
+
+The Transfer tab runs a model identified on one set of recordings on **other sessions**, for
+example recordings with another cable length or load, with the physical constants changed to
+those of the new recordings, and compares the result with the measurements.
+
+1. **Model.** Choose a run folder (newest first) or *Open model file…*, then tick the models to test.
+   *Selected* ticks the models chosen by the selection rule plus the parametric baselines. The
+   header shows the length `l`, cable length and load mass the models were identified with.
+2. **Data.** Tick the sessions to simulate on, or press *Use Data tab selection*. The list shows
+   the experiments per split and the cable length, pendulum length and load mass when they were
+   recorded or set (Data tab, *Set session parameters…*). Use fixed sessions
+   (`<session>_fix`) where you have them: the angle offsets of the identification are not carried
+   over to other sessions.
+3. **Physical constants** of the target recordings:
+
+   | Setting | Choices |
+   |---|---|
+   | Length l | *as identified*; *one value* for all records; *from the cable length*: `l = l_id + (c − c_id)`, with `c` the cable length recorded with each record and `c_id` that of the identification (from the model file, or typed in); *from the free decays of each session*: `g/ω_n²` of the session's free decays, the same calibration as the identification. Only decays whose damped-sine fit is good are used; small ones (≤ 6°) are preferred, larger ones (with the amplitude correction) are used when no small decay fits; *set in the Data tab*: the pendulum length of each record's session parameters (as identified where none is set). |
+   | Load mass | the load mass `m` of the identification and `m′` of the target recordings (kg). Only `m′/m` is used, and it is 1 when either mass is unknown. With *Unknown: from the session parameters* (default), a mass left empty is taken from the session parameters: `m` from the model file, `m′` per record from its session, so sessions with different loads can be simulated together. |
+   | Swing damping | the identified law `ρ_d(|ω|)` is a moment per unit of inertia (1/s), so it changes with the pendulum. *Unchanged*; *torque at the pivot* (bearing friction): `× m l² / (m′ l′²)`; *force at the load* (drag proportional to the load's speed): `× m / m′`; or `× factor`. |
+   | Cart friction (x + φ) | *unchanged*, *∝ moving mass* (Coulomb friction ∝ normal force), or `× factor` |
+
+   For x + φ models the moving mass and the pendulum reaction follow the load and the length:
+   `κ = m_p l / k_f`, so `m_eq′ = m_eq + (κ/l)(m′/m − 1)` and `r′ = r m_eq (m′/m) / m_eq′`, and
+   `κ = r l m_eq` uses each record's length.
+4. **Simulate.** Every ticked model runs on every record of the sessions: φ models are driven by
+   the measured cart acceleration, x + φ models by the servo in closed loop, each from the
+   record's own initial state. With *Also simulate as identified* ticked, every model also runs
+   unchanged (dotted lines), so you see what the adjustment does.
+
+The plots on the right work as in the Results tab:
+
+| Tab | Shows |
+|---|---|
+| Predictions | one record: measured vs. simulated angle (solid: adjusted, dotted: as identified), residual, angular speed, cart position, acceleration, voltage. The record list shows the length used for each record. |
+| Per record | the error of every record (angle RMSE or fit, position and voltage RMSE for x + φ), against the record (grouped by session) or against the length `l` used |
+| Summary | mean ± std error per split and per session for every model and variant, and the constants used: cable, `l` and how it was set, the damping factor, the free-decay lengths; for x + φ models `m_eq`, `r` and the friction factor |
+| Damping laws | `ρ_d(|ω|)` as identified and as adjusted (one curve per damping factor), with `Ω` and the largest `|ω|` of the target records. Records that reach above `Ω` use the law's constant extrapolation, and the status line warns about them. |
+
+*Save comparison* writes `<data folder>/results/transfer_<time>/`: `transfer_results.json` (the
+settings, the constants and the errors of every record), `per_record.csv`,
+`transfer_predictions.npz` (measured and simulated signals) and a copy of the model files used.

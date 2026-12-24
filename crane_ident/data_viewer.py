@@ -153,7 +153,8 @@ def describe(meta: dict, d: dict) -> str:
     spec = meta.get("spec", {})
     exc = spec.get("excitation", {}) or {}
     parts = [f"<b>{Path(meta.get('file', '')).stem or spec.get('id', '?')}</b>",
-             f"{spec.get('id', '?')} · split <b>{spec.get('split', '?')}</b> · {exc.get('type', 'hold')}",
+             f"{spec.get('id', '?')} · split <b>{spec.get('split', '?')}</b> · {exc.get('type', 'hold')}"
+             + (" after a startup pump" if isinstance(spec.get("startup"), dict) else ""),
              str(spec.get("title", "")),
              f"status {meta.get('status', '?')} · {len(d['t'])} samples on the {d['t'][1] - d['t'][0]:g} s grid "
              f"({d['t'][-1]:.1f} s)"]
@@ -261,7 +262,8 @@ class ExperimentBrowser(QtWidgets.QWidget):
             spec = meta.get("spec", {})
             acc = meta.get("accepted_release") or {}
             fix = meta.get("fix") or {}
-            vals = [f.stem, spec.get("split", ""), (spec.get("excitation") or {}).get("type", "hold"),
+            vals = [f.stem, spec.get("split", ""), (spec.get("excitation") or {}).get("type", "hold")
+                    + (" (pump start)" if isinstance(spec.get("startup"), dict) else ""),
                     meta.get("status", ""), "moving" if acc.get("moving") else "rest",
                     f"{fix['offset_deg']:+.3f}" if "offset_deg" in fix else "–"]
             for j, v in enumerate(vals):
