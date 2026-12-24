@@ -146,7 +146,8 @@ def _energy_pump(ex: dict, s0: float, lo: float, hi: float, L: float, lim: dict,
     f = math.sqrt(G / l) / (2 * math.pi)
     s_max, limits = pump_limits(l, travel, vmax, amax)
     par = {"target_deg": target, "l": l, "cycles": cycles, "travel": travel, "vmax": vmax, "amax": amax,
-           "max_s": float(ex.get("max_pump_s") or 3.0 * max(cycles, 1.0) / f)}
+           "stop_loss_deg": (pump or {}).get("stop_loss_deg"),
+           "max_s": float(ex.get("max_pump_s") or 4.0 * max(cycles, 1.0) / f)}
     plan = {"method": "energy", "frequency_hz": f, "amplitude_max": s_max, "limits": limits, **par}
     return {"kind": "traj", "pump": par, "label": f"energy pump to {target:.0f} deg (about {cycles:g} cycles)"}, plan
 
@@ -352,7 +353,7 @@ class Runner:
         self._rng = random.Random(7)
         # adapted after every pump experiment: the pendulum length from the free decay's period (None: the nominal
         # l_eff) and the scale of the planning damping that reproduces the angle reached
-        self.pump_state: dict[str, Any] = {"l": None, "scale": 1.0}
+        self.pump_state: dict[str, Any] = {"l": None, "scale": 1.0, "stop_loss_deg": None}
         self.last_arrays: dict[str, np.ndarray] = {}      # signals of the last saved record
         # separate workers: a slow disk must not delay the next plan; one writer keeps the files in order
         self._planner = ThreadPoolExecutor(1, "igor-plan") if background else None
@@ -918,11 +919,18 @@ class Runner:
         target = float((self._plan["plan"].get("startup") or self._plan["plan"])["target_deg"])
         amp = float(result["amplitude_deg"])
         self.log(f"Energy pump done after {result['duration_s']:.1f} s: swing {amp:.1f} deg (target {target:.1f}), "
-                 f"identified l = {result['l']:.3f} m, damping {result['damping']:.2f} m/s")
-        if result.get("reason") == "timeout" or abs(amp - target) > 0.3 * target:
-            self.log("WARNING: the pump missed its target. Check the θ sign (push the pole toward +s: θ must become "
-                     "positive), pole.l_eff_nominal, and that nothing touches the pole; more cycles or a higher "
-                     "max_pump_s give a heavily damped pole more time.")
+                 f"identified l = {result['l']:.3f} m, pivot friction {2 * result['friction'] / G * DEG:.1f} deg per half swing"
+                 + (f", {result['top_ups']} top-up(s)" if result.get("top_ups") else ""))
+        if result.get("angle_sign") == -1:
+            self.log("WARNING: the measured swing angle is REVERSED (cart and pole move as if θ had the other sign). The "
+                     "pump took this into account, but the recording has the wrong sign: change 'Invert θ sign' in the "
+                     "tab '1  Rail & pendulum' and redo the pendulum zero.")
+        if result.get("reason") == "no swing response":
+            self.log("WARNING: the pole did not respond to the cart. Check that the cart moves (grey against orange line in "
+                     "the position plot), that the angle encoder works and that nothing holds the pole.")
+        elif result.get("reason") == "timeout" or abs(amp - target) > 0.3 * target:
+            self.log("WARNING: the pump missed its target. Check that nothing touches the pole and that the cart follows "
+                     "its reference; more cycles or a higher max_pump_s give a pole with high friction more time.")
 
     def _pump_period(self) -> float:
         """Swing period [s] the current pump (or startup pump) was planned for (2 s without one)."""
@@ -960,11 +968,14 @@ class Runner:
                 abs(reached - plan["target_deg"]) > 0.3 * plan["target_deg"]
             if not missed:                      # a pump that missed its target may have identified a wrong length
                 self.pump_state["l"] = l_free or res.get("l") or plan["l"]
+                self.pump_state["stop_loss_deg"] = res.get("stop_loss_deg")
             self.log(f"Pump: target {plan['target_deg']:.1f} deg, reached "
                      + (f"{reached:.1f} deg" if reached is not None else "?")
                      + (f"; free swing period {period:.3f} s -> l = {l_free:.3f} m" if l_free else ""))
             return {"method": "energy", "target_deg": plan["target_deg"], "reached_deg": reached, "period_s": period,
-                    "l": l_free, "l_pump": res.get("l"), "damping": res.get("damping"), "reason": res.get("reason"),
+                    "l": l_free, "l_pump": res.get("l"), "friction": res.get("friction"), "reason": res.get("reason"),
+                    "angle_sign": res.get("angle_sign"), "top_ups": res.get("top_ups"),
+                    "stop_loss_deg": res.get("stop_loss_deg"),
                     "startup": bool(startup), "done_s": float(done - t[0])}
         reached = float(np.max(np.abs(th[t <= done + (period_plan if free_follows else 0.25 * period_plan)]))) * DEG
         free = (t > done) & free_follows
@@ -980,7 +991,7 @@ class Runner:
             a = np.asarray(self._plan["segments"][0]["a"], dtype=float)
             scale = fit_pump_damping_scale(a, float(plan["dt"]), l_model, plan["damping"], reached,
                                            scale=plan["damping_scale"])
-            self.pump_state = {"l": l_model, "scale": scale}
+            self.pump_state.update(l=l_model, scale=scale)
             out["scale_after"] = scale
         self.log(f"{'Startup pump' if startup else 'Pump'}: target {plan['target_deg']:.1f} deg, reached "
                  f"{reached:.1f} deg"

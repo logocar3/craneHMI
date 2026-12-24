@@ -128,19 +128,25 @@ control rate:
   oscillates in phase with the measured swing rate, which keeps it at resonance even when the period
   grows with the angle, and never drifts along the rail.
 - **Amplitude.** The cart amplitude (a few centimetres) makes the swing follow a ramp that reaches the
-  target after about `cycles` periods (5 by default). A heavily damped pendulum takes longer.
+  target after about `cycles` periods (5 by default): sooner for small targets, later with high friction.
 - **Stop.** The free swing after a smooth stop of the cart is predicted at every tick; the stop starts
   when its largest angle reaches the target.
-- **Length and damping** are identified while pumping, so neither has to be known.
+- **Length, pivot friction and hanging angle** are identified while pumping from the measured angle and
+  cart position, so none has to be known and cart friction does not enter as an error.
   `pole.l_eff_nominal` (or `l`) only sets the frequency of the first cycle.
+- **Angle sign.** During the first cycle the pump finds out whether θ is reversed, and then pumps
+  correctly either way. A reversed angle is logged as a warning: change *Invert θ sign* and redo the
+  pendulum zero, because the recording itself has the wrong sign (the analysis corrects it per session).
+- **Friction.** If cart or pole stick at the start, the first oscillation grows from 2 to 4.5 cm. Cart
+  friction also disturbs the stop, which costs some swing: this loss is measured after every stop and
+  added to the aim of the next one. If the swing is still too small, the pump continues (at most twice).
 
-`max_speed`, `max_accel` and `max_pump_s` (default three times the planned duration) limit the pump. A
-pump that misses its target by more than 30 % or runs out of time logs a warning; the usual cause is a
-wrong θ sign, because the feedback then takes energy out. The result is saved as `pump` in the
-recording's JSON. The record starts exactly at rest (θ0 = 0, ω0 = 0, no release to detect, no push from
-the hand); the identification fits it whole, driven by the measured acceleration, and its free part
-counts as a free decay for the length calibration and the log-decrement fit (from where the swing is
-below 6°).
+`max_speed`, `max_accel` and `max_pump_s` (default four times the planned duration) limit the pump. A
+pump that misses its target by more than 30 %, runs out of time or sees no swing logs a warning. The
+result is saved as `pump` in the recording's JSON. The record starts at rest (θ0 = 0, ω0 = 0, no release
+to detect, no push from the hand); the identification fits it whole, driven by the measured
+acceleration, and its free part counts as a free decay for the length calibration and the log-decrement
+fit (from where the swing is below 6°).
 
 `method: resonant` selects the earlier open-loop pump: a precomputed oscillation at the nominal
 frequency (with `ramp_cycles`, `damping: {viscous, coulomb, eps}` and `adapt`), whose angle is
