@@ -7,7 +7,9 @@ that owns the backend and all safety logic. It executes *programs*: lists of seg
 idle       0 V for ``duration`` s
 hold       position servo at ``target`` (rail coordinate s, m; None = where the reference is)
 move       smooth point-to-point move to ``target`` (``speed``, ``accel``)
-traj       follow a reference (``s`` relative to the start point, ``v``, ``a``) sampled at dt
+traj       follow a reference (``s`` relative to the start point, ``v``, ``a``) sampled at dt, or, with
+           ``pump`` instead of the samples, the reference the closed-loop energy pump generates from the
+           measured swing (``pump.py``: ``target_deg``, ``l``, ``cycles``, ``travel``, ``vmax``, ``amax``)
 home       creep toward an end stop (``direction`` -1/+1): position servo on a slowly advancing
            reference with a bounded lead (robust to stick-slip), contact when the cart stalls at the
            voltage cap, then wait until the position is stable; optional ``assign`` = "left"/"right"
@@ -51,6 +53,7 @@ import numpy as np
 
 from . import safety
 from .hw import IGOR_ROOT, IdentSimBackend, load_config_checked, make_backend, swing_angle
+from .pump import SwingPump
 from .trajectories import smooth_move
 
 SEG_CODES = {"none": 0, "idle": 1, "hold": 2, "move": 3, "traj": 4, "home": 5, "ramp": 6, "volts": 7, "brake": 8}
@@ -98,6 +101,7 @@ class RigCore:
         self.integ = 0.0
         self.v_est = 0.0
         self.last_s = None
+        self.theta = 0.0               # swing angle of this tick (feedback of the energy pump)
         self.volts = 0.0
         self.io_failures = 0
 
@@ -408,6 +412,8 @@ class RigCore:
                                    "(lower move speed/accel)")
             self.st.update(s=s, v=v, a=a)
             self.ref = (s[0], v[0], a[0])
+        elif kind == "traj" and seg.get("pump"):
+            self._start_pump(seg)
         elif kind == "traj":
             s_rel = np.asarray(seg["s"], dtype=float)
             s0 = self._ref_start() if seg.get("start") is None else float(seg["start"])
@@ -439,6 +445,22 @@ class RigCore:
                                   clip=(hard, self.length - hard))
             else:
                 self._start_brake()
+
+    def _start_pump(self, seg):
+        """Closed-loop energy pump around the present reference position. Its reference never leaves +-travel nor
+        exceeds vmax, so it is refused unless even vmax at the ends of the travel stays out of the edge barrier."""
+        s0, p = self._ref_start(), seg["pump"]
+        travel, vmax = float(p["travel"]), float(p["vmax"])
+        if self.rail is None:
+            raise RigFault("the pump needs a rail calibration")
+        lim = self.s_limits()
+        excess = safety.barrier_excess([s0 - travel, s0 + travel], [-vmax, vmax], self.length, self.settings["limits"])
+        if s0 - travel < lim[0] - 1e-6 or s0 + travel > lim[1] + 1e-6 or excess > 0:
+            raise RigFault(f"pump: +-{travel:.3f} m at up to {vmax:.2f} m/s around s = {s0:.3f} m does not stay clear "
+                           "of the edge barrier")
+        self.ref = (s0, 0.0, 0.0)
+        self.st.update(gen=SwingPump(self.dt, **p), s0=s0)
+        self.st["result"] = {"start_k": self.k + 1, "s0": s0}
 
     def _start_brake(self, decel: float | None = None, clip=None):
         a_b = float(decel if decel is not None else self.settings["limits"]["max_accel"])
@@ -522,6 +544,7 @@ class RigCore:
             alpha = float(self.settings["servo"]["v_filter_alpha"])
             self.v_est = alpha * (s - self.last_s) / self.dt + (1 - alpha) * self.v_est
         self.last_s = s
+        self.theta = theta
         u = 0.0
         if self.mode == "program" and self.seg is not None and self.rail is not None and self.seg["kind"] != "home":
             self._check_barrier(s)
@@ -590,14 +613,19 @@ class RigCore:
                 self._next_segment()
             return u, 0
         if kind in ("move", "traj", "brake"):
-            i = min(st["n"] - 1, len(st["s"]) - 1)
-            self.ref = (float(st["s"][i]), float(st["v"][i]), float(st["a"][i]))
+            if "gen" in st:                     # energy pump: the reference is computed from the measured swing
+                s_r, v_r, a_r, done = st["gen"].step(self.theta, s - st["s0"])
+                self.ref = (st["s0"] + s_r, v_r, a_r)
+            else:
+                i = min(st["n"] - 1, len(st["s"]) - 1)
+                self.ref = (float(st["s"][i]), float(st["v"][i]), float(st["a"][i]))
+                done = st["n"] >= len(st["s"])
             if self.rail is not None and not seg.get("barrier"):
                 self._guard_rail(s, kind)
             u, e = self._servo(s, self.v_est, self.ref, holding=False)
             if abs(e) > float(lims["max_tracking_error"]) and not seg.get("barrier"):
                 raise RigFault(f"{kind} tracking error {e * 1000:.1f} mm")
-            if st["n"] >= len(st["s"]):
+            if done:
                 if seg.get("barrier"):          # stopped by the edge barrier: stop and report
                     if abs(self.v_est) > 0.01 and st["n"] < len(st["s"]) + int(1.0 / self.dt):
                         return u, 0
@@ -605,7 +633,9 @@ class RigCore:
                     return 0.0, 0
                 if kind == "traj":
                     st["result"]["end_k"] = self.k
-                self.ref = (float(st["s"][-1]), 0.0, 0.0)
+                if "gen" in st:
+                    st["result"].update(st["gen"].result())
+                self.ref = (self.ref[0], 0.0, 0.0)
                 self._next_segment()
             return u, 0
         if kind == "home":
@@ -918,7 +948,8 @@ def _process_loop(settings, calibration, cmd_q, tel_q):
         now = time.perf_counter()
         if core.backend is not None:
             if (core.mode == "program" or core.hoist_run is not None) and now - last_cmd > hb_timeout:
-                core.fault("GUI heartbeat lost")
+                core.fault(f"GUI heartbeat lost (nothing from the GUI for {now - last_cmd:.2f} s, limit "
+                           f"{hb_timeout:g} s)")
             gc.disable() if core.mode == "program" else gc.enable()
             try:
                 row = core.tick()

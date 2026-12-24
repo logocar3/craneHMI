@@ -4,6 +4,11 @@ The rig runs in its own process (``ProcessRig``); this window sends commands, sh
 signals, guides the operator through each experiment (big instruction panel), and lets the
 operator confirm or correct the automatically suggested release instant of the last record.
 STOP (button, Esc, Space) always writes 0 V.
+
+The heartbeat is sent from the GUI thread on purpose: it tells the rig that STOP would be served. So nothing slow may
+run in this thread while the rig moves: experiments are planned and files written by the runner's worker threads
+(``Runner(background=True)``), results are loaded when no experiment runs, the plots are redrawn at a lower rate than
+the telemetry is read, and a pause of the thread above ``STALL_S`` is logged.
 """
 from __future__ import annotations
 
@@ -36,6 +41,8 @@ COLORS = {"idle": ("#f2f2f2", "#1f1f1f"), "action": ("#fff1c2", "#5a3d00"), "go"
           "measure": ("#cfe3fb", "#0e3a73"), "busy": ("#e6e6e6", "#1f1f1f"), "ok": ("#dcf5e0", "#0b4d1b"),
           "fault": ("#ffd0d0", "#7a0000")}
 WINDOW_S = 30.0
+PLOT_INTERVAL_S = 0.08         # live plots at about 12 Hz (telemetry and instructions follow every tick)
+STALL_S = 0.4                  # a longer pause of the GUI thread is logged (heartbeat timeout: 1 s)
 
 
 class InstructionPanel(QtWidgets.QFrame):
@@ -97,6 +104,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.buf = np.zeros((0, len(COL)))
         self.status: dict = {}
         self.last_hb = 0.0
+        self._last_tick: float | None = None
+        self._plot_t = 0.0
+        self._results_pending = False
         self.proc: QtCore.QProcess | None = None
         self._build()
         self.log(f"CHAT_SAC code: {CHAT_SAC_ROOT}")
@@ -179,10 +189,11 @@ class MainWindow(QtWidgets.QMainWindow):
             p.showGrid(x=True, y=True, alpha=0.25)
         self.plot_s.setXLink(self.plot_theta)
         self.plot_u.setXLink(self.plot_theta)
-        self.c_theta = self.plot_theta.plot(pen=pg.mkPen("#257de0", width=2))
-        self.c_s = self.plot_s.plot(pen=pg.mkPen("#7a7a7a", width=2))
+        # 1 px lines: wider antialiased ones take three times as long to draw (42 instead of 14 ms per redraw)
+        self.c_theta = self.plot_theta.plot(pen=pg.mkPen("#257de0", width=1))
+        self.c_s = self.plot_s.plot(pen=pg.mkPen("#7a7a7a", width=1))
         self.c_sref = self.plot_s.plot(pen=pg.mkPen("#f47230", width=1, style=QtCore.Qt.DashLine))
-        self.c_u = self.plot_u.plot(pen=pg.mkPen("#6a4ce2", width=1.5))
+        self.c_u = self.plot_u.plot(pen=pg.mkPen("#6a4ce2", width=1))
         rl.addWidget(self.plot_theta, 3)
         rl.addWidget(self.plot_s, 2)
         rl.addWidget(self.plot_u, 1)
@@ -686,7 +697,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rig.send({"op": "connect"})
         self.runner = Runner(self.rig, self.settings, self.protocol, backend=self._backend(), calibration=self.cal,
                              session_dir=self.session_dir, sim_operator=self.sim_op.isChecked() and self._backend() == "sim",
-                             log=self.log, auto_advance=self.auto_adv.isChecked())
+                             log=self.log, auto_advance=self.auto_adv.isChecked(), background=True)
         self.runner.on_saved = self._on_saved
         self.backend.setEnabled(False)
         self._refresh_calibration()
@@ -769,11 +780,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rig.send({"op": "disconnect"})
         self.rig.close()
         self.rig = None
-        self.runner = None
+        self._close_runner()
         self._connecting = False
         self.backend.setEnabled(True)
         self._show_cable({})
         self.panel.show_instruction({"title": "Not connected", "color": "idle"})
+
+    def _close_runner(self):
+        """Drop the runner after its files are written (the rig is already closed: waiting is safe)."""
+        if self.runner is not None:
+            self.runner.close()
+        self.runner = None
+
+    def _busy(self) -> bool:
+        """An experiment or a procedure is running on the rig."""
+        return self.runner is not None and (self.runner.current is not None or self.runner._proc is not None)
 
     def _stop(self):
         if self.runner:
@@ -844,10 +865,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_saved(self, meta):
         self._refresh_tree()
-        try:
-            d = np.load(meta["file"])
-        except OSError:
-            return
+        d = self.runner.last_arrays         # from memory: the file is still being written
         t, th = d["t"], d["theta"] * DEG
         self.c_last.setData(t - t[0] if len(t) else t, th)
         self._last_meta = meta
@@ -912,9 +930,17 @@ class MainWindow(QtWidgets.QMainWindow):
         if code == 0 and args[0] in ("lab", "synthetic"):
             if args[0] == "lab":                        # <data folder>/results/lab_<time> (lab_sim, lab_mixed)
                 self.results_view.add_root(data_folder(self._ana_paths()) / ANALYSIS_DIR)
-            self.results_view.rescan(newest=True)
-            folder = self.results_view.data.folder.name if self.results_view.data else "?"
-            self.ana_log.appendPlainText(f"Results '{folder}' loaded in the '4  Results' tab")
+            if self._busy():
+                self._results_pending = True
+                self.ana_log.appendPlainText("The '4  Results' tab loads them when the running experiments end")
+            else:
+                self._load_results()
+
+    def _load_results(self):
+        self._results_pending = False
+        self.results_view.rescan(newest=True)
+        folder = self.results_view.data.folder.name if self.results_view.data else "?"
+        self.ana_log.appendPlainText(f"Results '{folder}' loaded in the '4  Results' tab")
 
     def _apply_ff(self):
         run = latest_run(self._ana_paths(), "friction", "friction_results.json")      # the newest friction run
@@ -955,9 +981,16 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ periodic update
     def _tick(self):
+        if self._results_pending and not self._busy():
+            self._load_results()
         if self.rig is None:
+            self._last_tick = None
             return
         now = time.perf_counter()
+        if self._last_tick is not None and now - self._last_tick > STALL_S:
+            self.log(f"NOTE: the GUI was blocked for {now - self._last_tick:.2f} s (heartbeat timeout "
+                     f"{float(self.settings['limits']['heartbeat_timeout_s']):g} s)")
+        self._last_tick = now
         if now - self.last_hb > 0.2:
             self.rig.send({"op": "heartbeat"})
             self.last_hb = now
@@ -965,7 +998,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.rig.alive():
             self._report_process_exit(events)
             self.rig = None
-            self.runner = None
+            self._close_runner()
             self.backend.setEnabled(True)
             return
         for ev in events:
@@ -1012,6 +1045,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.buf = np.concatenate([self.buf, rows])
             t = self.buf[:, COL["t"]]
             self.buf = self.buf[t >= t[-1] - WINDOW_S]
+        if len(rows) and now - self._plot_t >= PLOT_INTERVAL_S:
+            self._plot_t = now
             b = self.buf
             t = b[:, COL["t"]]
             self.c_theta.setData(t, b[:, COL["theta"]] * DEG)

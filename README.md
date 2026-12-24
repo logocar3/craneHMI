@@ -123,7 +123,8 @@ analysis of all their recordings; `--group per-folder` runs a separate analysis 
 | `crane_ident/rig.py` | Real-time controller: stick-slip-robust homing, servo moves and trajectories, breakaway ramps, voltage steps, safety; runs in its own process |
 | `crane_ident/safety.py` | Speed-dependent edge barrier (braking distance + clearance) |
 | `crane_ident/experiments.py`, `detection.py` | Protocol, program builders, operator-guidance state machine, release/end detection, saving |
-| `crane_ident/trajectories.py` | Rail-feasible multisine/pulse references, moves; resonant pump planning (swing from rest to an approximate angle, as an experiment or as the `startup` of any swing experiment) |
+| `crane_ident/trajectories.py` | Rail-feasible multisine/pulse references, moves; open-loop resonant pump planning (swing from rest to an approximate angle, as an experiment or as the `startup` of any swing experiment) |
+| `crane_ident/pump.py` | Closed-loop energy pump: swings the pendulum from rest to a target angle, as an experiment or as the `startup` of any swing experiment |
 | `crane_ident/dataset.py` | Recordings → identification records (measured acceleration, release cut; records that start in motion after a fix; angle sign checked per session and negated when recorded with the wrong rig `theta_sign`, `--theta-sign auto|keep`) |
 | `fix_dataset.py`, `crane_ident/fix.py` | Cleaned session copies `<session>_fix`: angle zero per experiment (starting angle, checked against the swing's own zero; software encoder misses pulses), missing or not-near-0 starting angle: previous experiment's offset; start of hand-released experiments (and of those) moved to the first zero crossing; `results/fix/` with table and figures |
 | `crane_ident/friction.py` | Friction maps and suggested servo feed-forward |

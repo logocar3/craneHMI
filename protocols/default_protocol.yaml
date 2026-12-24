@@ -12,16 +12,15 @@
 # start: "center" | {fraction: 0..1} | absolute rail coordinate s [m] (0 = left end stop).
 # Multisine amplitudes keep the manuscript ratios (a1-a3); "level" scales the largest admissible
 # amplitude (rail travel, speed, acceleration and a predicted swing <= swing_limit_deg).
-# pump: starts from rest, oscillates the cart at the pendulum frequency for `cycles` periods (C2 ramps of
-# `ramp_cycles` up and down) to swing the pole up to about `target_deg`, then holds the cart and records the free
-# decay. The plan uses a damping guess (`damping: {viscous, coulomb, eps}`, defaults in trajectories.PUMP_DAMPING)
-# and the nominal pole.l_eff_nominal (`l` overrides it); after every pump the runner measures the angle reached and
-# the free swing period and adapts the damping scale and the length of the next plans (`adapt: false` turns it off).
-# The angle reached is approximate; the records start exactly at rest.
+# pump: starts from rest, swings the pole up to `target_deg` in about `cycles` periods by feedback of the swing
+# energy, then holds the cart and records the free decay. Length and damping are identified while pumping. Optional:
+# `l` (start value of the length, default pole.l_eff_nominal), `max_speed`, `max_accel`, `max_pump_s`.
+# `method: resonant` selects the earlier open-loop pump (`ramp_cycles`, `damping: {viscous, coulomb, eps}`, `adapt`).
+# The records start exactly at rest.
 # startup: {type: pump, target_deg: N, ...} (same keys as the pump excitation) puts that pump before the excitation
 # of any swing experiment (hold, multisine, pulse) instead of a hand release: the pole starts at rest, is pumped up
-# to about N deg and the excitation follows at once (planned for a start at N deg); the record starts at rest and
-# includes the pump. The end conditions count from the end of the pump; the runner adapts the next pumps as above.
+# to N deg and the excitation follows at once (planned for a start at N deg); the record starts at rest and
+# includes the pump. The end conditions count from the end of the pump.
 # Leave initial_angle at rest. The *_PUMP experiments below are hands-free versions of the manuscript ones, off by
 # default (tick them in the Experiments tab).
 

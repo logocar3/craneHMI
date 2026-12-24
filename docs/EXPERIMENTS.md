@@ -120,28 +120,38 @@ transfer starting at centre − 0.25 m. The identification never uses the refere
 acceleration measured with the encoder.
 
 **Pumped free decays (`type: pump`).** A free decay without the hand: the pendulum starts hanging
-still, the cart oscillates at the pendulum frequency for `cycles` periods (5 by default, with
-one-period ramps up and down) and so swings the pendulum up to about `target_deg`; then the cart is
-held and the free decay is recorded. The cart amplitude comes from a simulation of the swing
-equation with a damping guess (`damping: {viscous, coulomb, eps}`) and the nominal length
-`pole.l_eff_nominal` (or `l`); it is only a few centimetres. Because the damping is uncertain, the
-angle reached is approximate: after every pump the GUI measures the angle reached and the period of
-the free swing, and plans the next pumps with the measured length and a damping scale that
-reproduces the angle reached (logged as `Pump: target …, reached …`, saved as `pump` in the
-recording's JSON; `adapt: false` turns this off). The record starts exactly at rest (θ0 = 0,
-ω0 = 0, no release to detect, no push from the hand); the identification fits it whole, driven by
-the measured acceleration, and its free part counts as a free decay for the length calibration and
-the log-decrement fit (from where the swing is below 6°).
+still, the cart swings it up to `target_deg`, then the cart is held and the free decay is recorded.
+The pump is a feedback on the swing energy (`crane_ident/pump.py`), closed in the rig process at the
+control rate:
+
+- **Direction.** The cart adds energy when it accelerates against the swing rate. It therefore
+  oscillates in phase with the measured swing rate, which keeps it at resonance even when the period
+  grows with the angle, and never drifts along the rail.
+- **Amplitude.** The cart amplitude (a few centimetres) makes the swing follow a ramp that reaches the
+  target after about `cycles` periods (5 by default). A heavily damped pendulum takes longer.
+- **Stop.** The free swing after a smooth stop of the cart is predicted at every tick; the stop starts
+  when its largest angle reaches the target.
+- **Length and damping** are identified while pumping, so neither has to be known.
+  `pole.l_eff_nominal` (or `l`) only sets the frequency of the first cycle.
+
+`max_speed`, `max_accel` and `max_pump_s` (default three times the planned duration) limit the pump. A
+pump that misses its target by more than 30 % or runs out of time logs a warning; the usual cause is a
+wrong θ sign, because the feedback then takes energy out. The result is saved as `pump` in the
+recording's JSON. The record starts exactly at rest (θ0 = 0, ω0 = 0, no release to detect, no push from
+the hand); the identification fits it whole, driven by the measured acceleration, and its free part
+counts as a free decay for the length calibration and the log-decrement fit (from where the swing is
+below 6°).
+
+`method: resonant` selects the earlier open-loop pump: a precomputed oscillation at the nominal
+frequency (with `ramp_cycles`, `damping: {viscous, coulomb, eps}` and `adapt`), whose angle is
+approximate and is corrected from one pump to the next. It does not use the angle while pumping.
 
 **Pump startup (`startup: {type: pump, …}`).** The same pump in front of any swing excitation — a
 hold, a multisine or a pulse — in place of the hand release: the pendulum starts hanging still, is
-pumped up to about `target_deg` (the same keys as `type: pump`: `cycles`, `ramp_cycles`, `damping`,
-`l`, `adapt`), and the excitation follows at once from the swinging state. The excitation is planned
+pumped up to `target_deg` (the same keys as `type: pump`), and the excitation follows at once from the swinging state. The excitation is planned
 for a start at `target_deg` (the multisine's swing limit), and its end conditions count from the end
 of the pump. Leave `initial_angle` at `rest`; a startup before a friction program or a `pump` is
-refused when the protocol loads. Every startup adapts the next pumps like a pump experiment: the
-angle reached (within a quarter period of the pump's end) always, the length only when a free swing
-follows (hold). The record starts exactly at rest and includes the pump, so the identification also
+refused when the protocol loads. The record starts exactly at rest and includes the pump, so the identification also
 fits the pump part; `startup_end_s` in the record's meta gives where the excitation starts. A hold
 after a startup is analysed as a pump record. The default protocol has hands-free versions of
 manuscript experiments, off by default: `MS_A1_PUMP12` (id), `PULSE_PUMP15` (val),

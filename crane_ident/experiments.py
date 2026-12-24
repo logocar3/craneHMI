@@ -12,16 +12,21 @@ Per experiment::
     release  -> "NOW RELEASE (29.8 deg)"; logging runs from here (release detector)
     countdown-> "Hands off" (experiments that start from rest)
     measure  -> excitation program; automatic end (swing decayed / program done / max time)
-                (a ``pump`` experiment starts from rest, pumps the swing up at resonance to about its
-                target angle and then records the free decay; after each one the runner updates the
-                pendulum length and the damping scale it plans the next pump with. ``startup: {type: pump,
+                (a ``pump`` experiment starts from rest, pumps the swing up to its target angle by energy
+                feedback (``pump.py``, closed loop in the rig process) and then records the free decay;
+                ``method: resonant`` runs a precomputed oscillation instead, for which the runner updates
+                the pendulum length and the damping scale after each pump. ``startup: {type: pump,
                 ...}`` puts the same pump before the excitation of any swing experiment - hold, multisine,
                 pulse - so it starts from rest, swings up to about the target and then runs its excitation;
                 the end conditions count from the end of the pump)
     review   -> record saved with the suggested release instant; auto-advance to the next one
+
+``planning`` precedes ``moving``. With ``background=True`` (the GUI) planning and writing files run in worker
+threads: ``update`` is called from the thread that sends the heartbeat of the rig and must never block.
 """
 from __future__ import annotations
 
+from concurrent.futures import Future, ThreadPoolExecutor
 import copy
 from datetime import datetime, timezone
 import json
@@ -29,13 +34,15 @@ import math
 import os
 from pathlib import Path
 import random
+import time
 from typing import Any, Callable
 
 import numpy as np
 
+from .pump import pump_limits
 from .detection import at_rest, detect_release, refine_release, steady_near, swing_amplitude_deg
 from .rig import TEL_FIELDS
-from .safety import barrier_excess, planning_margin
+from .safety import barrier_distance, barrier_excess, planning_margin
 from .settings import PROCEDURES_DIR, RUNS_DIR, Calibration, now_iso
 from .trajectories import (G, PAPER_MULTISINES, PUMP_DAMPING, fit_multisine, fit_pump_damping_scale, plan_pump,
                            position_sine, pulse_position, swing_period)
@@ -91,6 +98,7 @@ def initial_angle(spec) -> float | None:
 # ----------------------------------------------------------------------------------------------
 # Programs
 # ----------------------------------------------------------------------------------------------
+PUMP_METHODS = ("energy", "resonant")
 STARTUP_KINDS = ("hold", "multisine", "pulse")     # excitations that can start with a pump (``startup``)
 
 
@@ -107,7 +115,40 @@ def startup_spec(spec) -> dict | None:
         raise ValueError(f"{spec.get('id')}: a pump startup goes before {', '.join(STARTUP_KINDS)} only, not {kind}")
     if initial_angle(spec) is not None:
         raise ValueError(f"{spec.get('id')}: a pump startup starts from rest; remove initial_angle")
+    _pump_method(st)
     return {"type": "pump", **st}
+
+
+def _pump_method(ex: dict) -> str:
+    method = ex.get("method", "energy")
+    if method not in PUMP_METHODS:
+        raise ValueError(f"pump method must be one of {', '.join(PUMP_METHODS)}, got {method!r}")
+    return method
+
+
+def _energy_pump(ex: dict, s0: float, lo: float, hi: float, L: float, lim: dict, l_eff: float,
+                 pump: dict | None) -> tuple[dict, dict]:
+    """(segment, plan) of the closed-loop energy pump around ``s0`` (keys target_deg, cycles, l, max_speed,
+    max_accel, max_pump_s). Nothing is simulated: the rig closes the loop on the measured swing and identifies the
+    length itself, ``l`` only sets the frequency of the first cycle."""
+    l = float(ex.get("l") or (pump or {}).get("l") or l_eff)
+    target, cycles = abs(float(ex.get("target_deg", 15.0))), float(ex.get("cycles", 5.0))
+    vmax = float(ex.get("max_speed", 0.6 * float(lim["max_speed"])))
+    amax = float(ex.get("max_accel", 0.8 * float(lim["max_accel"])))
+    edge = min(s0, L - s0)
+    for _ in range(12):             # near an end stop: slower, so that the barrier leaves room to oscillate
+        travel = min(0.95 * min(s0 - lo, hi - s0), edge - float(barrier_distance(vmax, lim)) - 0.002)
+        if travel >= 0.1:
+            break
+        vmax *= 0.8
+    if travel < 0.01:
+        raise ValueError(f"no room for a pump at s = {s0:.3f} m (rail {L:.3f} m)")
+    f = math.sqrt(G / l) / (2 * math.pi)
+    s_max, limits = pump_limits(l, travel, vmax, amax)
+    par = {"target_deg": target, "l": l, "cycles": cycles, "travel": travel, "vmax": vmax, "amax": amax,
+           "max_s": float(ex.get("max_pump_s") or 3.0 * max(cycles, 1.0) / f)}
+    plan = {"method": "energy", "frequency_hz": f, "amplitude_max": s_max, "limits": limits, **par}
+    return {"kind": "traj", "pump": par, "label": f"energy pump to {target:.0f} deg (about {cycles:g} cycles)"}, plan
 
 
 def _pump_plan(ex: dict, s0: float, lo: float, hi: float, L: float, lim: dict, dt: float, l_eff: float,
@@ -148,6 +189,9 @@ def build_program(spec: dict, *, L: float, settings: dict, dt: float, l_eff: flo
                                          theta0_deg=float(st.get("target_deg", 15.0)))
     lim = settings["limits"]
     m = planning_margin(lim)
+    if _pump_method(st) == "energy":
+        seg, plan["startup"] = _energy_pump(st, s0, m, L - m, L, lim, l_eff, pump)
+        return s0, [{**seg, "label": "startup: " + seg["label"], "role": "startup"}] + segs, plan
     pp, travel = _pump_plan(st, s0, m, L - m, L, lim, dt, l_eff, pump)
     plan["startup"] = {**{k: pp[k] for k in PUMP_PLAN_KEYS}, "barrier_travel": travel, "dt": dt,
                        "adapt": bool(st.get("adapt", True))}
@@ -205,6 +249,10 @@ def _excitation_program(spec: dict, *, L: float, settings: dict, dt: float, l_ef
         plan.update({"distance": D, "period": T, "amplitude": A})
         return s0, [{"kind": "traj", "s": s.tolist(), "v": v.tolist(), "a": a.tolist(), "label": f"pulse D={D:.2f}"},
                     {"kind": "hold", "target": None, "duration": None, "label": "hold after pulse"}], plan
+    if kind == "pump" and _pump_method(ex) == "energy":
+        seg, pp = _energy_pump(ex, s0, lo, hi, L, lim, l_eff, pump)
+        plan.update(pp)
+        return s0, [seg, {"kind": "hold", "target": None, "duration": None, "label": "free decay after the pump"}], plan
     if kind == "pump":
         pp, travel = _pump_plan(ex, s0, lo, hi, L, lim, dt, l_eff, pump)
         plan.update({k: pp[k] for k in PUMP_PLAN_KEYS})
@@ -273,11 +321,11 @@ def _excitation_program(spec: dict, *, L: float, settings: dict, dt: float, l_ef
 # Runner
 # ----------------------------------------------------------------------------------------------
 class Runner:
-    STATES = ("idle", "moving", "rest", "angle", "release", "countdown", "measure", "review", "paused", "proc")
+    STATES = ("idle", "planning", "moving", "rest", "angle", "release", "countdown", "measure", "review", "paused", "proc")
 
     def __init__(self, rig, settings: dict, protocol: dict, *, backend: str, calibration: Calibration | None = None,
                  session_dir: Path | None = None, sim_operator: bool = False, log: Callable[[str], None] = print,
-                 auto_advance: bool = True, review_s: float = 2.0):
+                 auto_advance: bool = True, review_s: float = 2.0, background: bool = False):
         self.rig, self.settings, self.protocol = rig, settings, protocol
         self.backend = backend
         self.cal = calibration or Calibration()
@@ -305,6 +353,46 @@ class Runner:
         # adapted after every pump experiment: the pendulum length from the free decay's period (None: the nominal
         # l_eff) and the scale of the planning damping that reproduces the angle reached
         self.pump_state: dict[str, Any] = {"l": None, "scale": 1.0}
+        self.last_arrays: dict[str, np.ndarray] = {}      # signals of the last saved record
+        # separate workers: a slow disk must not delay the next plan; one writer keeps the files in order
+        self._planner = ThreadPoolExecutor(1, "igor-plan") if background else None
+        self._writer = ThreadPoolExecutor(1, "igor-save") if background else None
+        self._writes: list[tuple[Future, str, dict | None]] = []
+
+    # ------------------------------------------------------------------ background work
+    @staticmethod
+    def _submit(pool: ThreadPoolExecutor | None, fn, *args) -> Future:
+        """``fn(*args)`` in ``pool``, or at once without one."""
+        if pool is not None:
+            return pool.submit(fn, *args)
+        out: Future = Future()
+        try:
+            out.set_result(fn(*args))
+        except Exception as error:          # noqa: BLE001 - reported where the result is collected
+            out.set_exception(error)
+        return out
+
+    def _write(self, fn, *args, name: str, meta: dict | None = None):
+        self._writes.append((self._submit(self._writer, fn, *args), name, meta))
+        self._check_writes()
+
+    def _check_writes(self):
+        """Report finished writes that failed; such a record counts as not done."""
+        done, self._writes = ([w for w in self._writes if w[0].done()], [w for w in self._writes if not w[0].done()])
+        for future, name, meta in done:
+            error = future.exception()
+            if error is not None:
+                self.log(f"SAVING FAILED: {name}: {type(error).__name__}: {error}")
+                if meta is not None:
+                    meta["status"] = "save_failed"
+                    self.log("  this run is not counted as done; use 'Redo last record' or start the campaign again")
+
+    def close(self):
+        """Wait until every file is written (before the program or the session ends)."""
+        for pool in (self._planner, self._writer):
+            if pool is not None:
+                pool.shutdown(wait=True)
+        self._check_writes()
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -567,17 +655,21 @@ class Runner:
         self._proc_log = None
         if not log or not log["rows"]:
             return
+        self._write(self._write_proc_log, log, status, copy.deepcopy(self.settings), name=f"procedure {log['name']}")
+
+    def _write_proc_log(self, log: dict, status: str, settings: dict):
         rec = np.concatenate(log["rows"])
         PROCEDURES_DIR.mkdir(parents=True, exist_ok=True)
         base = PROCEDURES_DIR / f"{log['start']:%Y%m%d_%H%M%S}_{self.backend}_{log['name']}"
         np.savez_compressed(base.with_suffix(".npz"), **{n: rec[:, i] for i, n in enumerate(TEL_FIELDS)})
         meta = {"procedure": log["name"], "backend": self.backend, "status": status, "saved_utc": now_iso(),
-                "events": log["events"], "settings": self.settings, "fields": list(TEL_FIELDS)}
+                "events": log["events"], "settings": settings, "fields": list(TEL_FIELDS)}
         base.with_suffix(".json").write_text(json.dumps(meta, indent=1, default=_json_default), encoding="utf-8")
-        self.log(f"Procedure log: {base.with_suffix('.npz')}")
 
     # ------------------------------------------------------------------ main update
     def update(self, rows: np.ndarray, events: list[dict], status: dict):
+        if self._writes:
+            self._check_writes()
         if status:
             self.status = status
         if rows is not None and len(rows):
@@ -632,9 +724,28 @@ class Runner:
             return
         spec, rep = self.queue.pop(0)
         self.current = (spec, rep)
+        self._plan = {}
+        self._set_state("planning", future=self._submit(
+            self._planner, lambda kw: build_program(spec, **kw),
+            {"L": self.L, "settings": copy.deepcopy(self.settings), "dt": self.dt or 0.01, "l_eff": self.l_eff(),
+             "pump": dict(self.pump_state)}))
+        self._say(f"{spec['id']}  (repeat {rep}/{spec.get('repeats', 1)})", "Planning the experiment", "busy")
+        self._on_planning([])
+
+    def _on_planning(self, events):
+        future = self._st["future"]
+        if not future.done():
+            return
+        spec, rep = self.current
         L = self.L
-        s0, segs, plan = build_program(spec, L=L, settings=self.settings, dt=self.dt or 0.01, l_eff=self.l_eff(),
-                                       pump=self.pump_state)
+        try:
+            s0, segs, plan = future.result()
+        except Exception as error:          # noqa: BLE001 - shown to the operator; the campaign can go on
+            self.log(f"{spec['id']} cannot be planned: {type(error).__name__}: {error}")
+            self.current = None
+            self._set_state("paused")
+            self._say(f"{spec['id']} cannot be planned", f"{error}\nResume continues with the next experiment.", "fault")
+            return
         self._plan = {"s0": s0, "segments": segs, "plan": plan}
         self._program([{"kind": "move", "target": s0, "label": "to start"}], "prep")
         self._set_state("moving")
@@ -728,6 +839,9 @@ class Runner:
         self.recording = True
 
     def _start_excitation(self):
+        for seg in self._plan["segments"]:
+            if seg.get("pump"):                 # the angle feedback starts from the hanging angle just measured
+                seg["pump"]["theta_rest"] = float(getattr(self, "_rest_angle", 0.0) or 0.0)
         self._program(self._plan["segments"], "excite")
         startup = bool(self._plan["plan"].get("startup"))
         self._set_state("measure", t_start=self._t(), traj_done_t=None, program_done=False,
@@ -738,6 +852,9 @@ class Runner:
         end = spec.get("end", {})
         st = self._st
         for ev in events:
+            if ev["type"] == "segment_done" and ev.get("kind") == "traj" and ev.get("index", 0) == 0 \
+                    and "amplitude_deg" in (ev.get("result") or {}):
+                self._report_pump(ev["result"])
             if ev["type"] == "segment_done" and ev.get("kind") == "traj":
                 if st.get("startup") and st["startup_done_t"] is None and ev.get("index", 0) == 0:
                     st["startup_done_t"] = self._t()        # the pump of the startup; the excitation follows
@@ -795,6 +912,18 @@ class Runner:
         if self.auto_advance and self._t() - self._st["t_review"] >= self.review_s:
             self._next()
 
+    def _report_pump(self, result: dict):
+        """Log the end of an energy pump and what to check if it missed its target."""
+        self._st["pump_result"] = result
+        target = float((self._plan["plan"].get("startup") or self._plan["plan"])["target_deg"])
+        amp = float(result["amplitude_deg"])
+        self.log(f"Energy pump done after {result['duration_s']:.1f} s: swing {amp:.1f} deg (target {target:.1f}), "
+                 f"identified l = {result['l']:.3f} m, damping {result['damping']:.2f} m/s")
+        if result.get("reason") == "timeout" or abs(amp - target) > 0.3 * target:
+            self.log("WARNING: the pump missed its target. Check the θ sign (push the pole toward +s: θ must become "
+                     "positive), pole.l_eff_nominal, and that nothing touches the pole; more cycles or a higher "
+                     "max_pump_s give a heavily damped pole more time.")
+
     def _pump_period(self) -> float:
         """Swing period [s] the current pump (or startup pump) was planned for (2 s without one)."""
         plan = self._plan["plan"]
@@ -802,7 +931,9 @@ class Runner:
         return 2 * math.pi * math.sqrt(plan["l"] / G) if plan.get("l") else 2.0
 
     def _adapt_pump(self) -> dict | None:
-        """After a pump (a ``pump`` experiment or a ``startup`` pump): the angle reached, the swing period of the free
+        """After a pump (a ``pump`` experiment or a ``startup`` pump). Energy pump: the largest angle of the free swing
+        after it (before an excitation: the amplitude the rig observed at its end) and the length, from the period
+        of the free swing or else as identified while pumping, which starts the next pump. Resonant pump: the angle reached, the swing period of the free
         decay and from them the pendulum length and the damping scale for the next pump plan (``pump_state``). After
         a startup the angle is the largest within a quarter period of the pump's end (the excitation follows), and
         the period is measured only when a free swing follows (excitation ``hold``)."""
@@ -817,6 +948,24 @@ class Runner:
         th = rec[:, COL["theta"]] - float(getattr(self, "_rest_angle", 0.0) or 0.0)
         period_plan = 2 * math.pi * math.sqrt(plan["l"] / G)
         free_follows = not startup or self.current[0].get("excitation", {}).get("type", "hold") == "hold"
+        if plan.get("method") == "energy":
+            res = st.get("pump_result") or {}
+            after = (t > done) & (t <= done + period_plan)
+            reached = (float(np.max(np.abs(th[after]))) * DEG if free_follows and after.any()
+                       else res.get("amplitude_deg"))
+            free = t > done
+            period = swing_period(t[free], th[free], math.radians(1.0)) if free_follows and free.any() else None
+            l_free = G * (period / (2 * math.pi)) ** 2 if period else None
+            missed = res.get("reason") != "target" or reached is None or \
+                abs(reached - plan["target_deg"]) > 0.3 * plan["target_deg"]
+            if not missed:                      # a pump that missed its target may have identified a wrong length
+                self.pump_state["l"] = l_free or res.get("l") or plan["l"]
+            self.log(f"Pump: target {plan['target_deg']:.1f} deg, reached "
+                     + (f"{reached:.1f} deg" if reached is not None else "?")
+                     + (f"; free swing period {period:.3f} s -> l = {l_free:.3f} m" if l_free else ""))
+            return {"method": "energy", "target_deg": plan["target_deg"], "reached_deg": reached, "period_s": period,
+                    "l": l_free, "l_pump": res.get("l"), "damping": res.get("damping"), "reason": res.get("reason"),
+                    "startup": bool(startup), "done_s": float(done - t[0])}
         reached = float(np.max(np.abs(th[t <= done + (period_plan if free_follows else 0.25 * period_plan)]))) * DEG
         free = (t > done) & free_follows
         period = swing_period(t[free], th[free], math.radians(1.0)) if free.any() else None
@@ -847,7 +996,6 @@ class Runner:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         base = self.session_dir / f"{spec['id']}_r{rep:02d}_{stamp}"
         arrays = {name: rec[:, i] for i, name in enumerate(TEL_FIELDS)}
-        np.savez_compressed(base.with_suffix(".npz"), **arrays)
         release = getattr(self, "_release", None) if status != "aborted" or hasattr(self, "_release") else None
         spec_copy = {k: v for k, v in spec.items()}
         meta = {"file": str(base.with_suffix(".npz")), "spec": spec_copy, "rep": rep, "status": status,
@@ -859,16 +1007,19 @@ class Runner:
                 "segments": [{k: v for k, v in s.items() if k not in ("s", "v", "a")} for s in
                              (self._plan.get("segments", []) if hasattr(self, "_plan") else [])],
                 "events": [e for e in self._st.get("events", []) if e.get("type") != "telemetry"],
-                "settings": {k: self.settings[k] for k in ("servo", "limits", "pole", "theta_sign", "hardware_config")},
+                "settings": copy.deepcopy({k: self.settings[k] for k in ("servo", "limits", "pole", "theta_sign",
+                                                                         "hardware_config")}),
                 "fields": list(TEL_FIELDS), "cable": cable_summary(arrays.get("cable"))}
         if pump is not None:
             meta["pump"] = pump
-        base.with_suffix(".json").write_text(json.dumps(meta, indent=1, default=_json_default), encoding="utf-8")
         self.saved.append(meta)
         self.last_saved = meta
+        self.last_arrays = arrays
+        self._write(_write_record, base, arrays, dict(meta), name=base.name, meta=meta)
         if hasattr(self, "_release"):
             del self._release
-        self.log(f"Saved {base.name} ({len(rec)} samples, {status})")
+        if meta["status"] != "save_failed":
+            self.log(f"Saved {base.name} ({len(rec)} samples, {status})")
         if self.on_saved:
             self.on_saved(meta)
         return meta
@@ -876,8 +1027,25 @@ class Runner:
     def set_release(self, meta: dict, index: int):
         """Operator correction of the release sample (index into the saved arrays)."""
         meta["accepted_release"] = {"index": int(index), "by": "operator", "utc": now_iso()}
-        Path(meta["file"]).with_suffix(".json").write_text(json.dumps(meta, indent=1, default=_json_default),
-                                                           encoding="utf-8")
+        path = Path(meta["file"]).with_suffix(".json")
+        self._write(_write_json, path, dict(meta), name=path.name)
+
+
+def _write_json(path: Path, meta: dict):
+    path.write_text(json.dumps(meta, indent=1, default=_json_default), encoding="utf-8")
+
+
+def _write_record(base: Path, arrays: dict[str, np.ndarray], meta: dict, attempts: int = 4):
+    """Signals (.npz), then the metadata (.json); retried, as a sync tool or virus scanner can lock a new file."""
+    for i in range(attempts):
+        try:
+            np.savez_compressed(base.with_suffix(".npz"), **arrays)
+            _write_json(base.with_suffix(".json"), meta)
+            return
+        except OSError:
+            if i == attempts - 1:
+                raise
+            time.sleep(0.5 * (i + 1))
 
 
 def _json_default(o):
